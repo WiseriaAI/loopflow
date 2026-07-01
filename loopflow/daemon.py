@@ -1,11 +1,19 @@
+import shlex
+import subprocess
 from datetime import datetime
 
 from loopflow import core
 
 
-def exec_agent(*args, **kwargs):
-    # Task 8 用真实 subprocess 实现替换本 stub;测试期始终注入 run=fake
-    raise NotImplementedError
+def exec_agent(template, prompt, workdir, timeout):
+    argv = [prompt if tok == "{prompt}" else tok
+            for tok in shlex.split(template)]
+    try:
+        p = subprocess.run(argv, cwd=workdir, timeout=timeout,
+                           capture_output=True, text=True)
+        return p.returncode, p.stdout
+    except subprocess.TimeoutExpired as e:
+        return 124, (e.stdout or "")
 
 
 def _match_loop(conn, ev):

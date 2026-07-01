@@ -1,4 +1,6 @@
+import sys
 from datetime import datetime
+
 from loopflow import core, daemon
 
 
@@ -71,3 +73,24 @@ def test_unknown_agent_goes_dead(db):
     daemon.poll_once(db, {}, now=datetime(2026, 7, 2, 1, 0), run=_fake_run([]))
     ev = core.list_events(db, status="dead")[0]
     assert ev["exit_code"] == 127
+
+
+def test_exec_agent_prompt_is_single_arg():
+    # 打印 argv,验证含空格的 prompt 整体作为一个参数,没被空格再拆
+    code, out = daemon.exec_agent(
+        f'{sys.executable} -c "import sys;print(repr(sys.argv[1:]))" {{prompt}}',
+        "hello world with spaces", None, 10)
+    assert code == 0
+    assert "hello world with spaces" in out
+
+
+def test_exec_agent_returns_nonzero():
+    code, out = daemon.exec_agent(
+        f'{sys.executable} -c "import sys;sys.exit(3)"', "p", None, 10)
+    assert code == 3
+
+
+def test_exec_agent_timeout_returns_124():
+    code, out = daemon.exec_agent(
+        f'{sys.executable} -c "import time;time.sleep(5)"', "p", None, 1)
+    assert code == 124
