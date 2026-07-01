@@ -179,6 +179,13 @@ def test_grep_emit_keeps_only_emit_lines():
     assert core.grep_emit(out) == "EMIT ready x\nEMIT go"
 
 
+def test_connect_creates_missing_parent_dir(tmp_path):
+    nested = tmp_path / "does" / "not" / "exist" / "loopflow.db"
+    conn = core.connect(str(nested))
+    assert nested.exists()
+    conn.close()
+
+
 def test_agents_config_roundtrip(tmp_path):
     p = str(tmp_path / "agents.toml")
     core.write_agents_config(p, {"claude": "claude -p {prompt}",

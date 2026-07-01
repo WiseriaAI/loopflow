@@ -41,6 +41,8 @@ loopflow run                      # 起 daemon 轮询(launchd 保活见下)
 **EMIT 约定**:事件流转靠 L3 agent 在 stdout 打印 `EMIT <事件名> <payload>`,
 把这句写进 Loop 的 `--prompt` 里即可,agent 无需集成 loopflow。
 
+**⚠️ 保持 pipeline 无环**:F8 死信只兜住*失败*的 Loop。若某 agent 打印的 `EMIT` 触发了自己(或构成 A→B→A 环),daemon 会每轮(约 5s)拉起一次付费调用、永不停止——下游事件不带 dedup_key,v0 无环检测。务必让 Loop 只 EMIT *下游* 的事件类型,不要 EMIT 自身的触发类型。
+
 ## 状态
 
 idea — 设计定稿,源码待 writing-plans 阶段落地。

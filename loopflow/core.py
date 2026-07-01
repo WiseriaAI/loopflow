@@ -53,6 +53,9 @@ def init_schema(conn):
 
 
 def connect(path):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -140,6 +143,7 @@ def emit_event(conn, type, payload=None, dedup_key=None):
         conn.commit()
         return cur.lastrowid
     except sqlite3.IntegrityError:
+        conn.rollback()
         return None
 
 
