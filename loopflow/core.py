@@ -191,3 +191,36 @@ def query_history(conn, loop_id=None, limit=50):
             (loop_id, limit)).fetchall()
     return conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?",
                         (limit,)).fetchall()
+
+
+def _match_field(field, value, lo, hi):
+    for part in field.split(","):
+        step = 1
+        if "/" in part:
+            part, step_s = part.split("/", 1)
+            step = int(step_s)
+        if part == "*":
+            start, end = lo, hi
+        elif "-" in part:
+            a, b = part.split("-", 1)
+            start, end = int(a), int(b)
+        else:
+            start = end = int(part)
+        if start <= value <= end and (value - start) % step == 0:
+            return True
+    return False
+
+
+def cron_due(expr, dt):
+    minute, hour, dom, mon, dow = expr.split()
+    cron_dow = dt.isoweekday() % 7          # Sun=0 .. Sat=6
+    ok_min = _match_field(minute, dt.minute, 0, 59)
+    ok_hour = _match_field(hour, dt.hour, 0, 23)
+    ok_mon = _match_field(mon, dt.month, 1, 12)
+    hit_dom = _match_field(dom, dt.day, 1, 31)
+    hit_dow = _match_field(dow, cron_dow, 0, 6)
+    if dom != "*" and dow != "*":
+        ok_day = hit_dom or hit_dow          # cron 标准:两者皆限定时取 OR
+    else:
+        ok_day = hit_dom and hit_dow
+    return ok_min and ok_hour and ok_mon and ok_day

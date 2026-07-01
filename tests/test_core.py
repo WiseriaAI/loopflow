@@ -1,3 +1,4 @@
+from datetime import datetime
 from loopflow import core
 
 
@@ -115,3 +116,40 @@ def test_query_history_filters_by_loop_id(db):
     hist = core.query_history(db, loop_id="triage")
     assert len(hist) == 1 and hist[0]["exit_code"] == 0
     assert len(core.query_history(db)) == 2
+
+
+def test_match_field_variants():
+    assert core._match_field("*", 5, 0, 59) is True
+    assert core._match_field("5", 5, 0, 59) is True
+    assert core._match_field("5", 6, 0, 59) is False
+    assert core._match_field("1-3", 2, 0, 59) is True
+    assert core._match_field("1-3", 4, 0, 59) is False
+    assert core._match_field("1,4,7", 4, 0, 59) is True
+    assert core._match_field("*/15", 30, 0, 59) is True
+    assert core._match_field("*/15", 31, 0, 59) is False
+    assert core._match_field("10-30/5", 25, 0, 59) is True
+    assert core._match_field("10-30/5", 26, 0, 59) is False
+
+
+def test_cron_due_every_minute():
+    assert core.cron_due("* * * * *", datetime(2026, 7, 2, 13, 37)) is True
+
+
+def test_cron_due_every_6_hours():
+    assert core.cron_due("0 */6 * * *", datetime(2026, 7, 2, 12, 0)) is True
+    assert core.cron_due("0 */6 * * *", datetime(2026, 7, 2, 13, 0)) is False
+    assert core.cron_due("0 */6 * * *", datetime(2026, 7, 2, 12, 1)) is False
+
+
+def test_cron_dow_sunday_is_zero():
+    # 2026-07-05 是周日
+    assert core.cron_due("0 0 * * 0", datetime(2026, 7, 5, 0, 0)) is True
+    assert core.cron_due("0 0 * * 0", datetime(2026, 7, 6, 0, 0)) is False
+
+
+def test_cron_dom_dow_or_semantics():
+    # 日=1 或 周=一:2026-07-06 是周一(非1号)也应命中
+    expr = "0 0 1 * 1"
+    assert core.cron_due(expr, datetime(2026, 7, 1, 0, 0)) is True   # 1号
+    assert core.cron_due(expr, datetime(2026, 7, 6, 0, 0)) is True   # 周一
+    assert core.cron_due(expr, datetime(2026, 7, 7, 0, 0)) is False  # 都不是
