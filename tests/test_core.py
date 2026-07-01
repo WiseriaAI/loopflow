@@ -10,3 +10,40 @@ def test_schema_creates_three_tables(db):
 def test_events_has_acked_and_loop_id_columns(db):
     cols = {row["name"] for row in db.execute("PRAGMA table_info(events)")}
     assert {"acked", "loop_id", "dedup_key", "exit_code", "output_summary"} <= cols
+
+
+def test_register_and_get_loop(db):
+    core.register_loop(db, "triage", "cron:0 */6 * * *", "claude", "分诊: {payload}")
+    loop = core.get_loop(db, "triage")
+    assert loop["trigger_type"] == "cron"
+    assert loop["trigger_value"] == "0 */6 * * *"
+    assert loop["agent"] == "claude"
+    assert loop["gate"] == 0
+
+
+def test_register_event_trigger_splits_on_first_colon(db):
+    core.register_loop(db, "impl", "event:ready-to-impl", "claude", "do")
+    loop = core.get_loop(db, "impl")
+    assert loop["trigger_type"] == "event"
+    assert loop["trigger_value"] == "ready-to-impl"
+
+
+def test_register_rejects_bad_trigger(db):
+    import pytest
+    with pytest.raises(ValueError):
+        core.register_loop(db, "x", "hourly", "claude", "p")
+
+
+def test_list_and_remove_loop(db):
+    core.register_loop(db, "a", "cron:* * * * *", "claude", "p")
+    core.register_loop(db, "b", "event:e", "claude", "p")
+    assert {l["id"] for l in core.list_loops(db)} == {"a", "b"}
+    core.remove_loop(db, "a")
+    assert {l["id"] for l in core.list_loops(db)} == {"b"}
+    assert core.get_loop(db, "a") is None
+
+
+def test_update_loop_changes_field_and_ignores_unknown(db):
+    core.register_loop(db, "a", "cron:* * * * *", "claude", "old")
+    core.update_loop(db, "a", prompt="new", bogus="x")
+    assert core.get_loop(db, "a")["prompt"] == "new"

@@ -56,3 +56,45 @@ def connect(path):
     conn.execute("PRAGMA busy_timeout=5000")
     init_schema(conn)
     return conn
+
+
+_UPDATABLE = {"trigger_type", "trigger_value", "agent", "prompt",
+              "gate", "workflow_id", "workdir", "timeout"}
+
+
+def register_loop(conn, id, trigger, agent, prompt, gate=False,
+                  workflow_id=None, workdir=None, timeout=None):
+    ttype, sep, tval = trigger.partition(":")
+    if not sep or ttype not in ("cron", "event"):
+        raise ValueError(f"trigger 必须是 'cron:...' 或 'event:...',得到 {trigger!r}")
+    now = _now_iso()
+    conn.execute(
+        "INSERT INTO loops (id, trigger_type, trigger_value, agent, prompt, "
+        "gate, workflow_id, workdir, timeout, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (id, ttype, tval, agent, prompt, int(gate),
+         workflow_id, workdir, timeout, now, now))
+    conn.commit()
+
+
+def list_loops(conn):
+    return conn.execute("SELECT * FROM loops ORDER BY id").fetchall()
+
+
+def get_loop(conn, id):
+    return conn.execute("SELECT * FROM loops WHERE id=?", (id,)).fetchone()
+
+
+def remove_loop(conn, id):
+    conn.execute("DELETE FROM loops WHERE id=?", (id,))
+    conn.commit()
+
+
+def update_loop(conn, id, **fields):
+    cols = {k: v for k, v in fields.items() if k in _UPDATABLE}
+    if not cols:
+        return
+    sets = ", ".join(f"{k}=?" for k in cols) + ", updated_at=?"
+    conn.execute(f"UPDATE loops SET {sets} WHERE id=?",
+                 (*cols.values(), _now_iso(), id))
+    conn.commit()
