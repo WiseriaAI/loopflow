@@ -1,0 +1,57 @@
+from datetime import datetime
+
+from loopflow import core
+
+
+def exec_agent(*args, **kwargs):
+    # Task 8 用真实 subprocess 实现替换本 stub;测试期始终注入 run=fake
+    raise NotImplementedError
+
+
+def _match_loop(conn, ev):
+    t = ev["type"]
+    if t.startswith("__cron__"):
+        return core.get_loop(conn, t[len("__cron__"):])
+    # ponytail: 一事件配一 Loop(取首个订阅者);fan-out 用不同事件名
+    for l in core.list_loops(conn):
+        if l["trigger_type"] == "event" and l["trigger_value"] == t:
+            return l
+    return None
+
+
+def poll_once(conn, agents, now=None, run=exec_agent):
+    now = now or datetime.now()
+
+    # 1) cron 到点 → 投递 __cron__ 事件(dedup_key 保证每分钟至多一条)
+    for loop in core.list_loops(conn):
+        if loop["trigger_type"] == "cron" and core.cron_due(loop["trigger_value"], now):
+            core.emit_event(conn, f"__cron__{loop['id']}",
+                            dedup_key=f"{loop['id']}:{now:%Y-%m-%dT%H:%M}")
+
+    # 2) 处理 pending 事件(快照;本轮新 emit 的下轮再处理)
+    for ev in core.list_events(conn, status="pending"):
+        loop = _match_loop(conn, ev)
+        if loop is None:
+            core.mark(conn, ev["id"], "done")
+            continue
+        if ev["attempts"] >= core.MAX_ATTEMPTS:
+            core.mark(conn, ev["id"], "dead")           # F8 毒丸逃生舱
+            continue
+        if loop["gate"] and not ev["acked"]:
+            core.mark(conn, ev["id"], "waiting_human")  # F9 人机 gate
+            continue
+        template = agents.get(loop["agent"])
+        if template is None:
+            core.record_run(conn, ev["id"], loop["id"], 127,
+                            f"unknown agent: {loop['agent']}")
+            core.mark(conn, ev["id"], "dead")
+            continue
+        prompt = core.render_prompt(loop["prompt"], ev["type"], ev["payload"])
+        code, out = run(template, prompt, loop["workdir"], loop["timeout"])
+        core.record_run(conn, ev["id"], loop["id"], code, core.grep_emit(out))
+        if code == 0:
+            for etype, payload in core.parse_emits(out):    # F5 事件流转
+                core.emit_event(conn, etype, payload=payload)
+            core.mark(conn, ev["id"], "done")
+        else:
+            core.bump_attempts(conn, ev["id"])              # 下轮重试直到 MAX
