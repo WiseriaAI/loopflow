@@ -98,3 +98,31 @@ def update_loop(conn, id, **fields):
     conn.execute(f"UPDATE loops SET {sets} WHERE id=?",
                  (*cols.values(), _now_iso(), id))
     conn.commit()
+
+
+def create_workflow(conn, id, name):
+    conn.execute("INSERT INTO workflows (id, name, created_at) VALUES (?,?,?)",
+                 (id, name, _now_iso()))
+    conn.commit()
+
+
+def list_workflows(conn):
+    return conn.execute("SELECT * FROM workflows ORDER BY id").fetchall()
+
+
+def get_workflow_status(conn, wf_id):
+    wf = conn.execute("SELECT * FROM workflows WHERE id=?", (wf_id,)).fetchone()
+    loops = conn.execute("SELECT * FROM loops WHERE workflow_id=?",
+                         (wf_id,)).fetchall()
+    rows = []
+    for l in loops:
+        last = conn.execute(
+            "SELECT status, exit_code, output_summary FROM events "
+            "WHERE loop_id=? ORDER BY id DESC LIMIT 1", (l["id"],)).fetchone()
+        rows.append({
+            "loop_id": l["id"],
+            "last_status": last["status"] if last else None,
+            "last_exit_code": last["exit_code"] if last else None,
+            "last_summary": last["output_summary"] if last else None,
+        })
+    return {"workflow": dict(wf) if wf else None, "loops": rows}

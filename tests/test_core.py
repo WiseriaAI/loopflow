@@ -47,3 +47,22 @@ def test_update_loop_changes_field_and_ignores_unknown(db):
     core.register_loop(db, "a", "cron:* * * * *", "claude", "old")
     core.update_loop(db, "a", prompt="new", bogus="x")
     assert core.get_loop(db, "a")["prompt"] == "new"
+
+
+def test_create_and_list_workflow(db):
+    core.create_workflow(db, "pipe", "分诊pipeline")
+    wfs = core.list_workflows(db)
+    assert wfs[0]["id"] == "pipe"
+    assert wfs[0]["name"] == "分诊pipeline"
+
+
+def test_workflow_status_lists_member_loops(db):
+    core.create_workflow(db, "pipe", "p")
+    core.register_loop(db, "triage", "cron:* * * * *", "claude", "p",
+                       workflow_id="pipe")
+    core.register_loop(db, "solo", "event:e", "claude", "p")  # 未归组
+    st = core.get_workflow_status(db, "pipe")
+    assert st["workflow"]["name"] == "p"
+    ids = {l["loop_id"] for l in st["loops"]}
+    assert ids == {"triage"}                 # 只含本 workflow 的 loop
+    assert st["loops"][0]["last_status"] is None   # 尚无运行记录
