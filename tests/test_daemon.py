@@ -94,3 +94,31 @@ def test_exec_agent_timeout_returns_124():
     code, out = daemon.exec_agent(
         f'{sys.executable} -c "import time;time.sleep(5)"', "p", None, 1)
     assert code == 124
+
+
+def test_run_once_calls_poll(db, monkeypatch):
+    calls = []
+    monkeypatch.setattr(daemon, "poll_once",
+                        lambda c, a, **k: calls.append(a))
+    daemon.run(db, {"claude": "x"}, once=True)
+    assert calls == [{"claude": "x"}]
+
+
+def test_run_sleeps_between_polls(db, monkeypatch):
+    n = {"i": 0}
+    slept = []
+
+    def fake_poll(c, a, **k):
+        n["i"] += 1
+
+    def fake_sleep(sec):
+        slept.append(sec)
+        if n["i"] >= 2:                 # 跑两轮后跳出
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(daemon, "poll_once", fake_poll)
+    try:
+        daemon.run(db, {}, poll_interval=7, sleep=fake_sleep)
+    except KeyboardInterrupt:
+        pass
+    assert slept and slept[0] == 7

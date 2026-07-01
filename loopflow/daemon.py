@@ -1,5 +1,6 @@
 import shlex
 import subprocess
+import time
 from datetime import datetime
 
 from loopflow import core
@@ -63,3 +64,12 @@ def poll_once(conn, agents, now=None, run=exec_agent):
             core.mark(conn, ev["id"], "done")
         else:
             core.bump_attempts(conn, ev["id"])              # 下轮重试直到 MAX
+
+
+def run(conn, agents, poll_interval=None, sleep=time.sleep, once=False):
+    poll_interval = poll_interval or core.POLL_INTERVAL
+    while True:
+        poll_once(conn, agents)
+        if once:
+            return
+        sleep(poll_interval)
