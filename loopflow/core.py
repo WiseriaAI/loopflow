@@ -1,5 +1,8 @@
 import os
+import re
+import shutil
 import sqlite3
+import tomllib
 from datetime import datetime
 
 MAX_ATTEMPTS = int(os.environ.get("LOOPFLOW_MAX_ATTEMPTS", "3"))
@@ -224,3 +227,59 @@ def cron_due(expr, dt):
     else:
         ok_day = hit_dom and hit_dow
     return ok_min and ok_hour and ok_mon and ok_day
+
+
+_EMIT_RE = re.compile(r"^EMIT\s+(\S+)(?:\s+(.*))?$")
+
+
+def render_prompt(template, ev_type, payload):
+    payload = payload or ""
+    return template.replace("{payload}", payload).replace("{event_type}", ev_type)
+
+
+def parse_emits(output):
+    out = []
+    for line in (output or "").splitlines():
+        m = _EMIT_RE.match(line.strip())
+        if m:
+            out.append((m.group(1), (m.group(2) or "").strip()))
+    return out
+
+
+def grep_emit(output):
+    return "\n".join(l.strip() for l in (output or "").splitlines()
+                     if l.strip().startswith("EMIT"))
+
+
+def home():
+    return os.environ.get("LOOPFLOW_HOME") or os.path.expanduser("~/.loopflow")
+
+
+def db_path():
+    return os.path.join(home(), "loopflow.db")
+
+
+def agents_path():
+    return os.path.join(home(), "agents.toml")
+
+
+def load_agents(path=None):
+    with open(path or agents_path(), "rb") as f:
+        return tomllib.load(f).get("agents", {})
+
+
+def write_agents_config(path, agents):
+    # ponytail: 命令模板不含双引号,直接 f-string 写 TOML;要含引号再上转义
+    lines = ["[agents]"] + [f'{k} = "{v}"' for k, v in agents.items()]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def detect_agents():
+    found = {}
+    if shutil.which("claude"):
+        found["claude"] = "claude -p --dangerously-skip-permissions {prompt}"
+    if shutil.which("codex"):
+        found["codex"] = "codex exec {prompt}"
+    return found

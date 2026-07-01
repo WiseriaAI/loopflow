@@ -153,3 +153,36 @@ def test_cron_dom_dow_or_semantics():
     assert core.cron_due(expr, datetime(2026, 7, 1, 0, 0)) is True   # 1号
     assert core.cron_due(expr, datetime(2026, 7, 6, 0, 0)) is True   # 周一
     assert core.cron_due(expr, datetime(2026, 7, 7, 0, 0)) is False  # 都不是
+
+
+def test_render_prompt_substitutes():
+    out = core.render_prompt("分诊 {event_type}: {payload}", "ready", "issue-1")
+    assert out == "分诊 ready: issue-1"
+
+
+def test_render_prompt_none_payload():
+    assert core.render_prompt("do {payload}", "e", None) == "do "
+
+
+def test_render_prompt_leaves_literal_braces():
+    # prompt 里含 JSON 花括号不应报错
+    assert core.render_prompt('输出 {"a":1}', "e", None) == '输出 {"a":1}'
+
+
+def test_parse_emits_multiple_lines():
+    out = "noise\nEMIT ready issue-1\nmore\nEMIT done\n"
+    assert core.parse_emits(out) == [("ready", "issue-1"), ("done", "")]
+
+
+def test_grep_emit_keeps_only_emit_lines():
+    out = "log\nEMIT ready x\nlog2\nEMIT go\n"
+    assert core.grep_emit(out) == "EMIT ready x\nEMIT go"
+
+
+def test_agents_config_roundtrip(tmp_path):
+    p = str(tmp_path / "agents.toml")
+    core.write_agents_config(p, {"claude": "claude -p {prompt}",
+                                 "codex": "codex exec {prompt}"})
+    agents = core.load_agents(p)
+    assert agents["claude"] == "claude -p {prompt}"
+    assert agents["codex"] == "codex exec {prompt}"
