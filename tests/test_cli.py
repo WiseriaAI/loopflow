@@ -47,3 +47,22 @@ def test_loop_add_with_gate_and_timeout(monkeypatch, tmp_path):
     loop = core.get_loop(conn, "c")
     assert loop["gate"] == 1 and loop["timeout"] == 30 and loop["workdir"] == "/tmp"
     conn.close()
+
+
+def test_render_plist_contains_essentials():
+    xml = cli.render_plist(["/usr/bin/loopflow", "run"], "/Users/me/.loopflow")
+    assert "com.loopflow.daemon" in xml
+    assert "<key>KeepAlive</key>" in xml
+    assert "/usr/bin/loopflow" in xml
+    assert "/Users/me/.loopflow" in xml
+
+
+def test_setup_writes_agents_config(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOOPFLOW_HOME", str(tmp_path))
+    # 假装本机装了 claude,没装 codex
+    monkeypatch.setattr(core.shutil, "which",
+                        lambda name: "/bin/claude" if name == "claude" else None)
+    cli.main(["setup"])
+    agents = core.load_agents(str(tmp_path / "agents.toml"))
+    assert "claude" in agents and "codex" not in agents
+    assert agents["claude"].startswith("claude -p")

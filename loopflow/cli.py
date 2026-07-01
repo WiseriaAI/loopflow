@@ -3,8 +3,36 @@ import argparse
 from loopflow import core, daemon
 
 
+def render_plist(program_args, home):
+    args_xml = "".join(f"      <string>{a}</string>\n" for a in program_args)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" \
+"http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key><string>com.loopflow.daemon</string>
+    <key>ProgramArguments</key>
+    <array>
+{args_xml}    </array>
+    <key>KeepAlive</key><true/>
+    <key>EnvironmentVariables</key>
+    <dict><key>LOOPFLOW_HOME</key><string>{home}</string></dict>
+  </dict>
+</plist>
+"""
+
+
 def cmd_setup(args):
-    raise SystemExit("setup 未实现(见 Task 11)")
+    agents = core.detect_agents()
+    core.write_agents_config(core.agents_path(), agents)
+    print(f"探测到 agent: {', '.join(agents) or '(无)'}")
+    print(f"已写入 {core.agents_path()}")
+    if not agents:
+        print("未探测到 claude / codex,请确认已安装并在 PATH 中,然后手动编辑上面文件。")
+    print("下一步:")
+    print("  loopflow loop add <id> --trigger 'cron:0 */6 * * *' "
+          "--agent claude --prompt '...'")
+    print("  loopflow run    # 起 daemon(launchd 保活见 docs)")
 
 
 def _conn():
