@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loopflow"
+version = "0.0.1"
+description = "终端原生的 Loop 编排协调层"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+loopflow = "loopflow.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["loopflow*"]
