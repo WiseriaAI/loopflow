@@ -15,6 +15,32 @@
 - `PRD.md` — 需求(四大能力、非目标、成功标准)
 - `Spec.md` — 架构、数据模型、core 接口、L3 调用契约、CLI
 
+## 安装与使用(v0)
+
+```bash
+pip install -e ".[dev]"           # 安装,得到 loopflow 命令
+loopflow setup                    # 探测 agent → 生成 ~/.loopflow/agents.toml
+loopflow wf add pipe "分诊线"
+loopflow loop add triage --trigger 'cron:0 */6 * * *' \
+    --agent claude --prompt '扫新 issue 分诊;完成后打印 EMIT confirm-ready <issue>' \
+    --workflow pipe --workdir ~/repos/target
+loopflow loop add confirm --trigger 'event:confirm-ready' --agent claude \
+    --prompt '确认 {payload};打印 EMIT impl-ready {payload}' --gate --workflow pipe
+loopflow loop add impl --trigger 'event:impl-ready' --agent claude \
+    --prompt '实现 {payload} 并提 PR' --workflow pipe --workdir ~/repos/target
+loopflow run                      # 起 daemon 轮询(launchd 保活见下)
+```
+
+常用观测 / 控制:`loopflow status`、`loopflow history [loop_id]`、
+`loopflow ack <event_id>`(放行 gate)、`loopflow replay <event_id>`(死信重入队)、
+`loopflow emit <type> [payload]`(手动注入事件)。
+
+**launchd 保活**:`loopflow run` 需常驻。生成 plist 后 `launchctl load` 即可(plist 由
+`loopflow.cli.render_plist` 生成,Label `com.loopflow.daemon`,`KeepAlive` 为真)。
+
+**EMIT 约定**:事件流转靠 L3 agent 在 stdout 打印 `EMIT <事件名> <payload>`,
+把这句写进 Loop 的 `--prompt` 里即可,agent 无需集成 loopflow。
+
 ## 状态
 
 idea — 设计定稿,源码待 writing-plans 阶段落地。
