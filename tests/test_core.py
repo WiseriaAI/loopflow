@@ -66,3 +66,52 @@ def test_workflow_status_lists_member_loops(db):
     ids = {l["loop_id"] for l in st["loops"]}
     assert ids == {"triage"}                 # 只含本 workflow 的 loop
     assert st["loops"][0]["last_status"] is None   # 尚无运行记录
+
+
+def test_emit_returns_id_and_is_pending(db):
+    eid = core.emit_event(db, "ready", payload="issue-1")
+    assert isinstance(eid, int)
+    ev = core.list_events(db, status="pending")[0]
+    assert ev["type"] == "ready" and ev["payload"] == "issue-1"
+
+
+def test_dedup_key_drops_duplicate(db):
+    assert core.emit_event(db, "e", dedup_key="k1") is not None
+    assert core.emit_event(db, "e", dedup_key="k1") is None
+    assert len(core.list_events(db)) == 1
+
+
+def test_ack_sets_acked_and_pending(db):
+    eid = core.emit_event(db, "e")
+    core.mark(db, eid, "waiting_human")
+    core.ack(db, eid)
+    ev = core.list_events(db, status="pending")[0]
+    assert ev["id"] == eid and ev["acked"] == 1
+
+
+def test_replay_resets_attempts_and_pending(db):
+    eid = core.emit_event(db, "e")
+    core.bump_attempts(db, eid)
+    core.bump_attempts(db, eid)
+    core.mark(db, eid, "dead")
+    core.replay(db, eid)
+    ev = core.list_events(db, status="pending")[0]
+    assert ev["id"] == eid and ev["attempts"] == 0
+
+
+def test_status_counts_by_status(db):
+    a = core.emit_event(db, "e")
+    b = core.emit_event(db, "e2")
+    core.mark(db, b, "dead")
+    st = core.status(db)
+    assert st == {"pending": 1, "done": 0, "dead": 1, "waiting_human": 0}
+
+
+def test_query_history_filters_by_loop_id(db):
+    a = core.emit_event(db, "e")
+    b = core.emit_event(db, "e2")
+    core.record_run(db, a, "triage", 0, "EMIT ready x")
+    core.record_run(db, b, "impl", 1, "")
+    hist = core.query_history(db, loop_id="triage")
+    assert len(hist) == 1 and hist[0]["exit_code"] == 0
+    assert len(core.query_history(db)) == 2

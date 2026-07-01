@@ -126,3 +126,68 @@ def get_workflow_status(conn, wf_id):
             "last_summary": last["output_summary"] if last else None,
         })
     return {"workflow": dict(wf) if wf else None, "loops": rows}
+
+
+def emit_event(conn, type, payload=None, dedup_key=None):
+    try:
+        cur = conn.execute(
+            "INSERT INTO events (type, payload, status, attempts, created_at, dedup_key) "
+            "VALUES (?, ?, 'pending', 0, ?, ?)",
+            (type, payload, _now_iso(), dedup_key))
+        conn.commit()
+        return cur.lastrowid
+    except sqlite3.IntegrityError:
+        return None
+
+
+def list_events(conn, status=None):
+    if status:
+        return conn.execute("SELECT * FROM events WHERE status=? ORDER BY id",
+                            (status,)).fetchall()
+    return conn.execute("SELECT * FROM events ORDER BY id").fetchall()
+
+
+def mark(conn, event_id, status):
+    conn.execute("UPDATE events SET status=? WHERE id=?", (status, event_id))
+    conn.commit()
+
+
+def bump_attempts(conn, event_id):
+    conn.execute("UPDATE events SET attempts=attempts+1 WHERE id=?", (event_id,))
+    conn.commit()
+
+
+def ack(conn, event_id):
+    conn.execute("UPDATE events SET acked=1, status='pending' WHERE id=?",
+                 (event_id,))
+    conn.commit()
+
+
+def replay(conn, event_id):
+    conn.execute("UPDATE events SET status='pending', attempts=0 WHERE id=?",
+                 (event_id,))
+    conn.commit()
+
+
+def record_run(conn, event_id, loop_id, exit_code, summary):
+    conn.execute(
+        "UPDATE events SET exit_code=?, output_summary=?, loop_id=? WHERE id=?",
+        (exit_code, summary, loop_id, event_id))
+    conn.commit()
+
+
+def status(conn):
+    rows = conn.execute(
+        "SELECT status, COUNT(*) c FROM events GROUP BY status").fetchall()
+    counts = {r["status"]: r["c"] for r in rows}
+    return {s: counts.get(s, 0)
+            for s in ("pending", "done", "dead", "waiting_human")}
+
+
+def query_history(conn, loop_id=None, limit=50):
+    if loop_id:
+        return conn.execute(
+            "SELECT * FROM events WHERE loop_id=? ORDER BY id DESC LIMIT ?",
+            (loop_id, limit)).fetchall()
+    return conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?",
+                        (limit,)).fetchall()
