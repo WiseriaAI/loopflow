@@ -1,0 +1,146 @@
+import argparse
+
+from loopflow import core, daemon
+
+
+def cmd_setup(args):
+    raise SystemExit("setup 未实现(见 Task 11)")
+
+
+def _conn():
+    return core.connect(core.db_path())
+
+
+def _print_rows(rows, fields):
+    for r in rows:
+        print("  ".join(str(r[f]) for f in fields))
+
+
+def cmd_run(args):
+    conn = _conn()
+    agents = core.load_agents()
+    daemon.run(conn, agents)
+
+
+def cmd_loop_add(args):
+    conn = _conn()
+    core.register_loop(conn, args.id, args.trigger, args.agent, args.prompt,
+                       gate=args.gate, workflow_id=args.workflow,
+                       workdir=args.workdir, timeout=args.timeout)
+    print(f"registered loop {args.id}")
+
+
+def cmd_loop_ls(args):
+    _print_rows(core.list_loops(_conn()),
+                ["id", "trigger_type", "trigger_value", "agent", "gate"])
+
+
+def cmd_loop_rm(args):
+    core.remove_loop(_conn(), args.id)
+    print("removed")
+
+
+def cmd_wf_add(args):
+    core.create_workflow(_conn(), args.id, args.name)
+    print(f"created workflow {args.id}")
+
+
+def cmd_wf_ls(args):
+    _print_rows(core.list_workflows(_conn()), ["id", "name"])
+
+
+def cmd_wf_status(args):
+    st = core.get_workflow_status(_conn(), args.id)
+    print(st["workflow"])
+    for l in st["loops"]:
+        print(f"  {l['loop_id']}: {l['last_status']} "
+              f"exit={l['last_exit_code']} {l['last_summary'] or ''}")
+
+
+def cmd_emit(args):
+    eid = core.emit_event(_conn(), args.type, payload=args.payload,
+                          dedup_key=args.dedup_key)
+    print(f"emitted {args.type} -> id={eid}")
+
+
+def cmd_status(args):
+    st = core.status(_conn())
+    print("  ".join(f"{k}={v}" for k, v in st.items()))
+
+
+def cmd_ack(args):
+    core.ack(_conn(), args.event_id)
+    print(f"acked {args.event_id}")
+
+
+def cmd_replay(args):
+    core.replay(_conn(), args.event_id)
+    print(f"replayed {args.event_id}")
+
+
+def cmd_history(args):
+    _print_rows(core.query_history(_conn(), loop_id=args.loop_id, limit=args.limit),
+                ["id", "type", "status", "exit_code", "loop_id"])
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="loopflow")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("run").set_defaults(func=cmd_run)
+    sub.add_parser("setup").set_defaults(func=cmd_setup)   # Task 11
+
+    loop = sub.add_parser("loop").add_subparsers(dest="loopcmd", required=True)
+    a = loop.add_parser("add")
+    a.add_argument("id")
+    a.add_argument("--trigger", required=True)
+    a.add_argument("--agent", required=True)
+    a.add_argument("--prompt", required=True)
+    a.add_argument("--gate", action="store_true")
+    a.add_argument("--workflow")
+    a.add_argument("--workdir")
+    a.add_argument("--timeout", type=int)
+    a.set_defaults(func=cmd_loop_add)
+    loop.add_parser("ls").set_defaults(func=cmd_loop_ls)
+    rm = loop.add_parser("rm")
+    rm.add_argument("id")
+    rm.set_defaults(func=cmd_loop_rm)
+
+    wf = sub.add_parser("wf").add_subparsers(dest="wfcmd", required=True)
+    wa = wf.add_parser("add")
+    wa.add_argument("id")
+    wa.add_argument("name")
+    wa.set_defaults(func=cmd_wf_add)
+    wf.add_parser("ls").set_defaults(func=cmd_wf_ls)
+    ws = wf.add_parser("status")
+    ws.add_argument("id")
+    ws.set_defaults(func=cmd_wf_status)
+
+    em = sub.add_parser("emit")
+    em.add_argument("type")
+    em.add_argument("payload", nargs="?")
+    em.add_argument("--dedup-key", dest="dedup_key")
+    em.set_defaults(func=cmd_emit)
+
+    sub.add_parser("status").set_defaults(func=cmd_status)
+
+    ak = sub.add_parser("ack")
+    ak.add_argument("event_id", type=int)
+    ak.set_defaults(func=cmd_ack)
+
+    rp = sub.add_parser("replay")
+    rp.add_argument("event_id", type=int)
+    rp.set_defaults(func=cmd_replay)
+
+    h = sub.add_parser("history")
+    h.add_argument("loop_id", nargs="?")
+    h.add_argument("--limit", type=int, default=50)
+    h.set_defaults(func=cmd_history)
+
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    args.func(args)
+    return 0

@@ -1,0 +1,49 @@
+from loopflow import cli, core
+
+
+def run(monkeypatch, tmp_path, *args):
+    monkeypatch.setenv("LOOPFLOW_HOME", str(tmp_path))
+    return cli.main(list(args))
+
+
+def test_loop_add_ls_rm(monkeypatch, tmp_path, capsys):
+    assert run(monkeypatch, tmp_path, "loop", "add", "triage",
+               "--trigger", "cron:* * * * *", "--agent", "claude",
+               "--prompt", "分诊") == 0
+    run(monkeypatch, tmp_path, "loop", "ls")
+    assert "triage" in capsys.readouterr().out
+    run(monkeypatch, tmp_path, "loop", "rm", "triage")
+    run(monkeypatch, tmp_path, "loop", "ls")
+    assert "triage" not in capsys.readouterr().out
+
+
+def test_wf_add_and_status(monkeypatch, tmp_path, capsys):
+    run(monkeypatch, tmp_path, "wf", "add", "pipe", "分诊线")
+    run(monkeypatch, tmp_path, "loop", "add", "t", "--trigger", "cron:* * * * *",
+        "--agent", "claude", "--prompt", "p", "--workflow", "pipe")
+    run(monkeypatch, tmp_path, "wf", "status", "pipe")
+    assert "t" in capsys.readouterr().out
+
+
+def test_emit_status_ack_replay_history(monkeypatch, tmp_path, capsys):
+    run(monkeypatch, tmp_path, "emit", "go", "issue-1")
+    run(monkeypatch, tmp_path, "status")
+    assert "pending" in capsys.readouterr().out
+    # 手动把事件设为死信再 replay
+    conn = core.connect(str(tmp_path / "loopflow.db"))
+    eid = core.list_events(conn)[0]["id"]
+    core.mark(conn, eid, "dead")
+    conn.close()
+    run(monkeypatch, tmp_path, "replay", str(eid))
+    run(monkeypatch, tmp_path, "history")
+    assert "go" in capsys.readouterr().out
+
+
+def test_loop_add_with_gate_and_timeout(monkeypatch, tmp_path):
+    run(monkeypatch, tmp_path, "loop", "add", "c", "--trigger", "event:go",
+        "--agent", "claude", "--prompt", "p", "--gate",
+        "--workdir", "/tmp", "--timeout", "30")
+    conn = core.connect(str(tmp_path / "loopflow.db"))
+    loop = core.get_loop(conn, "c")
+    assert loop["gate"] == 1 and loop["timeout"] == 30 and loop["workdir"] == "/tmp"
+    conn.close()
