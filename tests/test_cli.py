@@ -1,4 +1,4 @@
-from loopflow import cli, core
+from loopflow import cli, core, daemon
 
 
 def run(monkeypatch, tmp_path, *args):
@@ -66,3 +66,13 @@ def test_setup_writes_agents_config(monkeypatch, tmp_path):
     agents = core.load_agents(str(tmp_path / "agents.toml"))
     assert "claude" in agents and "codex" not in agents
     assert agents["claude"].startswith("claude -p")
+
+
+def test_cli_run_wires_daemon(monkeypatch, tmp_path):
+    """`loopflow run` 接线:connect + load_agents + daemon.run(注入 daemon.run 拦住,不真轮询)。"""
+    monkeypatch.setenv("LOOPFLOW_HOME", str(tmp_path))
+    core.write_agents_config(core.agents_path(), {"x": "echo {prompt}"})
+    seen = {}
+    monkeypatch.setattr(daemon, "run", lambda conn, agents, **k: seen.update(agents=agents))
+    cli.main(["run"])
+    assert seen["agents"] == {"x": "echo {prompt}"}
