@@ -10,7 +10,8 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "mcp"]
+mcp = ["mcp"]
 
 [project.scripts]
 loopflow = "loopflow.cli:main"
