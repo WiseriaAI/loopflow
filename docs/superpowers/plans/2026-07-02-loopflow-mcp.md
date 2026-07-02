@@ -219,13 +219,15 @@ git commit -m "feat: MCP server 骨架 + 7 个读工具(FastMCP)"
 ### Task 2: 7 个写/管理工具 + 错误处理 + README
 
 **Files:**
-- Modify: `loopflow/mcp.py`(在 `main()` 之前追加 7 个写工具)
+- Modify: `loopflow/mcp.py`(加 `from contextlib import closing`;把 Task 1 的 7 个读工具改成用 `with closing(_conn()) as conn:` 关连接;在 `main()` 之前追加 7 个写工具,同样用 `with closing`)
 - Modify: `tests/test_mcp.py`(追加写工具测试)
 - Modify: `README.md`(加 MCP 使用小节)
 
+**为什么改读工具:** MCP server 是**长命进程**(整个会话常驻)。Task 1 的 `_conn()` 每次调用开连接却不关,长会话会撞 macOS FD 软上限(256)→ `too many open files`。用 stdlib `contextlib.closing` 每次调用后关掉即可(CLI 无此问题因每命令是短命进程)。
+
 **Interfaces:**
-- Consumes:`core.register_loop(conn, id, trigger, agent, prompt, gate=False, workflow_id=None, workdir=None, timeout=None)`、`core.update_loop(conn, id, **fields)`(白名单列含 `trigger_type`/`trigger_value`/`agent`/`prompt`/`gate`/`workflow_id`/`workdir`/`timeout`)、`core.remove_loop(conn, id)`、`core.create_workflow(conn, id, name)`、`core.emit_event(conn, type, payload=None, dedup_key=None) -> int|None`、`core.ack(conn, event_id)`、`core.replay(conn, event_id)`、`core.mark(conn, event_id, status)`(仅测试播种用)。Task 1 的 `_conn()`。
-- Produces:7 个写工具:`register_loop(...)`、`update_loop(...)`、`remove_loop(id)`、`create_workflow(id, name)`、`emit_event(type, payload=None, dedup_key=None)`、`ack(event_id)`、`replay(event_id)`。返回约定见 Global Constraints。
+- Consumes:`core.register_loop(conn, id, trigger, agent, prompt, gate=False, workflow_id=None, workdir=None, timeout=None)`、`core.update_loop(conn, id, **fields)`(白名单列含 `trigger_type`/`trigger_value`/`agent`/`prompt`/`gate`/`workflow_id`/`workdir`/`timeout`)、`core.remove_loop(conn, id)`、`core.create_workflow(conn, id, name)`、`core.emit_event(conn, type, payload=None, dedup_key=None) -> int|None`、`core.ack(conn, event_id)`、`core.replay(conn, event_id)`、`core.mark(conn, event_id, status)`(仅测试播种用)。Task 1 的 `_conn()`/`_rows()`/`_row()`。
+- Produces:7 个写工具:`register_loop(...)`、`update_loop(...)`、`remove_loop(id)`、`create_workflow(id, name)`、`emit_event(type, payload=None, dedup_key=None)`、`ack(event_id)`、`replay(event_id)`。全部 14 个工具(含 Task 1 的读工具)统一用 `with closing(_conn()) as conn:`。返回约定见 Global Constraints。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -282,9 +284,67 @@ def test_ack_replay(monkeypatch, tmp_path):
 Run: `python3.11 -m pytest tests/test_mcp.py -q -k "register or update or workflow or ack"`
 Expected: FAIL —— `AttributeError: module 'loopflow.mcp' has no attribute 'register_loop'`。
 
-- [ ] **Step 3: 写最小实现**
+- [ ] **Step 3a: 加 import + 把读工具改用 `with closing`**
 
-在 `loopflow/mcp.py` 的 `def main():` **之前**追加(`import sqlite3` 已在 Task 1 顶部):
+在 `loopflow/mcp.py` 顶部 import 区加一行(`import sqlite3` 已在 Task 1 顶部,保留——写工具要用):
+
+```python
+from contextlib import closing
+```
+
+把 Task 1 的 7 个读工具**逐个改成** `with closing(_conn()) as conn:` 形态(连接用完即关,避免长会话 FD 泄漏)。改完后 7 个读工具是:
+
+```python
+@mcp.tool()
+def list_loops() -> list:
+    """列出所有 Loop。"""
+    with closing(_conn()) as conn:
+        return _rows(core.list_loops(conn))
+
+
+@mcp.tool()
+def get_loop(id: str) -> dict:
+    """按 id 读取单个 Loop;未命中返回 {"error": ...}。"""
+    with closing(_conn()) as conn:
+        return _row(core.get_loop(conn, id)) or {"error": f"loop {id} not found"}
+
+
+@mcp.tool()
+def list_workflows() -> list:
+    """列出所有 Workflow。"""
+    with closing(_conn()) as conn:
+        return _rows(core.list_workflows(conn))
+
+
+@mcp.tool()
+def get_workflow_status(wf_id: str) -> dict:
+    """查 Workflow 整体状态(成员 Loop + 最近结果)。"""
+    with closing(_conn()) as conn:
+        return core.get_workflow_status(conn, wf_id)
+
+
+@mcp.tool()
+def status() -> dict:
+    """事件状态计数:pending/done/dead/waiting_human。"""
+    with closing(_conn()) as conn:
+        return core.status(conn)
+
+
+@mcp.tool()
+def query_history(loop_id: str | None = None, limit: int = 50) -> list:
+    """查最近运行历史,可按 loop_id 过滤。"""
+    with closing(_conn()) as conn:
+        return _rows(core.query_history(conn, loop_id=loop_id, limit=limit))
+
+
+@mcp.tool()
+def list_events(status: str | None = None) -> list:
+    """列出事件,可按状态过滤。"""
+    with closing(_conn()) as conn:
+        return _rows(core.list_events(conn, status=status))
+```
+
+- [ ] **Step 3b: 在 `def main():` 之前追加 7 个写工具(同样用 `with closing`)**
 
 ```python
 @mcp.tool()
@@ -293,8 +353,9 @@ def register_loop(id: str, trigger: str, agent: str, prompt: str,
                   workdir: str | None = None, timeout: int | None = None) -> dict:
     """注册一个 Loop。trigger 形如 'cron:0 */6 * * *' 或 'event:ready'。"""
     try:
-        core.register_loop(_conn(), id, trigger, agent, prompt, gate=gate,
-                           workflow_id=workflow_id, workdir=workdir, timeout=timeout)
+        with closing(_conn()) as conn:
+            core.register_loop(conn, id, trigger, agent, prompt, gate=gate,
+                               workflow_id=workflow_id, workdir=workdir, timeout=timeout)
         return {"ok": True, "id": id}
     except (ValueError, sqlite3.IntegrityError) as e:
         return {"error": str(e)}
@@ -318,7 +379,8 @@ def update_loop(id: str, trigger: str | None = None, agent: str | None = None,
         if v is not None:
             fields[k] = int(v) if k == "gate" else v
     try:
-        core.update_loop(_conn(), id, **fields)
+        with closing(_conn()) as conn:
+            core.update_loop(conn, id, **fields)
         return {"ok": True, "id": id}
     except (ValueError, sqlite3.IntegrityError) as e:
         return {"error": str(e)}
@@ -327,7 +389,8 @@ def update_loop(id: str, trigger: str | None = None, agent: str | None = None,
 @mcp.tool()
 def remove_loop(id: str) -> dict:
     """删除一个 Loop。"""
-    core.remove_loop(_conn(), id)
+    with closing(_conn()) as conn:
+        core.remove_loop(conn, id)
     return {"ok": True, "id": id}
 
 
@@ -335,7 +398,8 @@ def remove_loop(id: str) -> dict:
 def create_workflow(id: str, name: str) -> dict:
     """新建一个 Workflow(命名归组)。"""
     try:
-        core.create_workflow(_conn(), id, name)
+        with closing(_conn()) as conn:
+            core.create_workflow(conn, id, name)
         return {"ok": True, "id": id}
     except sqlite3.IntegrityError as e:
         return {"error": str(e)}
@@ -345,7 +409,8 @@ def create_workflow(id: str, name: str) -> dict:
 def emit_event(type: str, payload: str | None = None,
                dedup_key: str | None = None) -> dict:
     """手动注入一个事件;dedup_key 撞车则丢弃。"""
-    eid = core.emit_event(_conn(), type, payload=payload, dedup_key=dedup_key)
+    with closing(_conn()) as conn:
+        eid = core.emit_event(conn, type, payload=payload, dedup_key=dedup_key)
     if eid is None:
         return {"deduped": True, "event_id": None}
     return {"event_id": eid}
@@ -354,14 +419,16 @@ def emit_event(type: str, payload: str | None = None,
 @mcp.tool()
 def ack(event_id: int) -> dict:
     """放行一个 gate 挂起的事件。"""
-    core.ack(_conn(), event_id)
+    with closing(_conn()) as conn:
+        core.ack(conn, event_id)
     return {"ok": True, "event_id": event_id}
 
 
 @mcp.tool()
 def replay(event_id: int) -> dict:
     """把死信事件重新入队。"""
-    core.replay(_conn(), event_id)
+    with closing(_conn()) as conn:
+        core.replay(conn, event_id)
     return {"ok": True, "event_id": event_id}
 ```
 
