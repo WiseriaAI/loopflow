@@ -35,8 +35,17 @@ loopflow run                      # 起 daemon 轮询(launchd 保活见下)
 `loopflow ack <event_id>`(放行 gate)、`loopflow replay <event_id>`(死信重入队)、
 `loopflow emit <type> [payload]`(手动注入事件)。
 
-**launchd 保活**:`loopflow run` 需常驻。生成 plist 后 `launchctl load` 即可(plist 由
-`loopflow.cli.render_plist` 生成,Label `com.loopflow.daemon`,`KeepAlive` 为真)。
+**launchd 保活**:`loopflow run` 需常驻。一条命令生成正确的 plist(自动用 `loopflow`
+的绝对路径,含 `KeepAlive`/`RunAtLoad`/日志),再手动加载:
+
+```bash
+loopflow install-launchd     # 写 ~/Library/LaunchAgents/com.loopflow.daemon.plist
+launchctl load ~/Library/LaunchAgents/com.loopflow.daemon.plist
+launchctl list | grep loopflow          # 第一列是数字 PID 即成功;- 表示没起,看第二列退出码
+```
+
+daemon 输出在 `$LOOPFLOW_HOME/daemon.log` / `daemon.err.log`。停掉:`launchctl unload <plist 路径>`。
+注意:ProgramArguments 必须是**绝对路径**(launchd 用最小 PATH,`python3.11` 这类相对名找不到会退 78);`install-launchd` 已替你处理。
 
 **EMIT 约定**:事件流转靠 L3 agent 在 stdout 打印 `EMIT <事件名> <payload>`,
 把这句写进 Loop 的 `--prompt` 里即可,agent 无需集成 loopflow。

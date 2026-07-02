@@ -1,4 +1,6 @@
 import argparse
+import os
+import shutil
 
 from loopflow import core, daemon
 
@@ -15,11 +17,32 @@ def render_plist(program_args, home):
     <array>
 {args_xml}    </array>
     <key>KeepAlive</key><true/>
+    <key>RunAtLoad</key><true/>
     <key>EnvironmentVariables</key>
     <dict><key>LOOPFLOW_HOME</key><string>{home}</string></dict>
+    <key>StandardOutPath</key><string>{os.path.join(home, "daemon.log")}</string>
+    <key>StandardErrorPath</key><string>{os.path.join(home, "daemon.err.log")}</string>
   </dict>
 </plist>
 """
+
+
+def _plist_path():
+    return os.path.expanduser("~/Library/LaunchAgents/com.loopflow.daemon.plist")
+
+
+def cmd_install_launchd(args):
+    exe = shutil.which("loopflow")
+    if not exe:
+        raise SystemExit("找不到 loopflow 命令,请先 `pip install -e .`(需在 PATH 上)")
+    path = _plist_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(render_plist([exe, "run"], core.home()))
+    print(f"已写入 {path}")
+    print(f"加载:  launchctl load {path}")
+    print(f"卸载:  launchctl unload {path}")
+    print("(daemon 常驻后会按各 Loop 的 cron/事件用真 agent 执行,注意成本)")
 
 
 def cmd_setup(args):
@@ -117,6 +140,7 @@ def build_parser():
 
     sub.add_parser("run").set_defaults(func=cmd_run)
     sub.add_parser("setup").set_defaults(func=cmd_setup)   # Task 11
+    sub.add_parser("install-launchd").set_defaults(func=cmd_install_launchd)
 
     loop = sub.add_parser("loop").add_subparsers(dest="loopcmd", required=True)
     a = loop.add_parser("add")
