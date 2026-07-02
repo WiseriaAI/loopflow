@@ -43,6 +43,27 @@ loopflow run                      # 起 daemon 轮询(launchd 保活见下)
 
 **⚠️ 保持 pipeline 无环**:F8 死信只兜住*失败*的 Loop。若某 agent 打印的 `EMIT` 触发了自己(或构成 A→B→A 环),daemon 会每轮(约 5s)拉起一次付费调用、永不停止——下游事件不带 dedup_key,v0 无环检测。务必让 Loop 只 EMIT *下游* 的事件类型,不要 EMIT 自身的触发类型。
 
+### MCP server(让 Agent 管 Loop)
+
+交互态 Claude Code 可用原生工具管理 Loop,不必手敲 CLI。装 MCP extra 后注册:
+
+```bash
+pip install -e ".[mcp]"
+claude mcp add loopflow -- python -m loopflow.mcp
+```
+
+或写进 `.mcp.json`:
+
+```json
+{ "mcpServers": { "loopflow": { "command": "python", "args": ["-m", "loopflow.mcp"] } } }
+```
+
+server 读同一个 `LOOPFLOW_HOME`,自动命中 daemon/CLI 那个 DB。暴露 14 个工具:
+`list_loops`/`get_loop`/`register_loop`/`update_loop`/`remove_loop`、
+`list_workflows`/`get_workflow_status`/`create_workflow`、
+`emit_event`/`list_events`/`status`/`query_history`/`ack`/`replay`。
+只管理不执行——真正跑 Loop 的仍是 daemon(`loopflow run`)。
+
 ## 状态
 
 idea — 设计定稿,源码待 writing-plans 阶段落地。
