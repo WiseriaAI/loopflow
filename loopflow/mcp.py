@@ -21,7 +21,7 @@ def _row(r):
 
 
 @mcp.tool()
-def list_loops() -> list:
+def list_loops() -> list[dict]:
     """列出所有 Loop。"""
     with closing(_conn()) as conn:
         return _rows(core.list_loops(conn))
@@ -35,7 +35,7 @@ def get_loop(id: str) -> dict:
 
 
 @mcp.tool()
-def list_workflows() -> list:
+def list_workflows() -> list[dict]:
     """列出所有 Workflow。"""
     with closing(_conn()) as conn:
         return _rows(core.list_workflows(conn))
@@ -56,14 +56,14 @@ def status() -> dict:
 
 
 @mcp.tool()
-def query_history(loop_id: str | None = None, limit: int = 50) -> list:
+def query_history(loop_id: str | None = None, limit: int = 50) -> list[dict]:
     """查最近运行历史,可按 loop_id 过滤。"""
     with closing(_conn()) as conn:
         return _rows(core.query_history(conn, loop_id=loop_id, limit=limit))
 
 
 @mcp.tool()
-def list_events(status: str | None = None) -> list:
+def list_events(status: str | None = None) -> list[dict]:
     """列出事件,可按状态过滤。"""
     with closing(_conn()) as conn:
         return _rows(core.list_events(conn, status=status))

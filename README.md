@@ -48,14 +48,14 @@ loopflow run                      # 起 daemon 轮询(launchd 保活见下)
 交互态 Claude Code 可用原生工具管理 Loop,不必手敲 CLI。装 MCP extra 后注册:
 
 ```bash
-pip install -e ".[mcp]"
-claude mcp add loopflow -- python -m loopflow.mcp
+python3.11 -m pip install -e ".[mcp]"
+claude mcp add loopflow -- python3.11 -m loopflow.mcp
 ```
 
 或写进 `.mcp.json`:
 
 ```json
-{ "mcpServers": { "loopflow": { "command": "python", "args": ["-m", "loopflow.mcp"] } } }
+{ "mcpServers": { "loopflow": { "command": "python3.11", "args": ["-m", "loopflow.mcp"] } } }
 ```
 
 server 读同一个 `LOOPFLOW_HOME`,自动命中 daemon/CLI 那个 DB。暴露 14 个工具:
