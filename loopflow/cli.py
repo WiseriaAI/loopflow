@@ -1,6 +1,7 @@
 import argparse
 import os
 import shutil
+import sys
 
 from loopflow import core, daemon
 
@@ -20,29 +21,22 @@ def render_plist(program_args, home):
     <key>RunAtLoad</key><true/>
     <key>EnvironmentVariables</key>
     <dict><key>LOOPFLOW_HOME</key><string>{home}</string></dict>
-    <key>StandardOutPath</key><string>{os.path.join(home, "daemon.log")}</string>
-    <key>StandardErrorPath</key><string>{os.path.join(home, "daemon.err.log")}</string>
+    <key>StandardOutPath</key><string>{home}/daemon.log</string>
+    <key>StandardErrorPath</key><string>{home}/daemon.err.log</string>
   </dict>
 </plist>
 """
 
 
-def _plist_path():
-    return os.path.expanduser("~/Library/LaunchAgents/com.loopflow.daemon.plist")
-
-
-def cmd_install_launchd(args):
+def _daemon_argv():
+    """launchd 用的绝对路径命令:优先 console 脚本,退到绝对 python -m(都躲开 launchd 最小 PATH)。"""
     exe = shutil.which("loopflow")
-    if not exe:
-        raise SystemExit("找不到 loopflow 命令,请先 `pip install -e .`(需在 PATH 上)")
-    path = _plist_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        f.write(render_plist([exe, "run"], core.home()))
-    print(f"已写入 {path}")
-    print(f"加载:  launchctl load {path}")
-    print(f"卸载:  launchctl unload {path}")
-    print("(daemon 常驻后会按各 Loop 的 cron/事件用真 agent 执行,注意成本)")
+    base = [exe] if exe else [sys.executable, "-m", "loopflow"]
+    return base + ["run"]
+
+
+def _launchd_plist_path():
+    return os.path.expanduser("~/Library/LaunchAgents/com.loopflow.daemon.plist")
 
 
 def cmd_setup(args):
@@ -52,10 +46,23 @@ def cmd_setup(args):
     print(f"已写入 {core.agents_path()}")
     if not agents:
         print("未探测到 claude / codex,请确认已安装并在 PATH 中,然后手动编辑上面文件。")
+
+    if sys.platform == "darwin":
+        path = _launchd_plist_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(render_plist(_daemon_argv(), core.home()))
+        print(f"已生成 launchd plist: {path}")
+        print(f"  常驻启用(KeepAlive 保活): launchctl load {path}")
+        print(f"  停用:                    launchctl unload {path}")
+    else:
+        print("常驻保活: 非 macOS —— Linux 用 systemd(Restart=always),"
+              "或 nohup/tmux/supervisor 让 `loopflow run` 常驻。")
+
     print("下一步:")
     print("  loopflow loop add <id> --trigger 'cron:0 */6 * * *' "
           "--agent claude --prompt '...'")
-    print("  loopflow run    # 起 daemon(launchd 保活见 docs)")
+    print("  launchctl load 上面的 plist(macOS)或手动 `loopflow run` 起 daemon")
 
 
 def _conn():
@@ -140,7 +147,6 @@ def build_parser():
 
     sub.add_parser("run").set_defaults(func=cmd_run)
     sub.add_parser("setup").set_defaults(func=cmd_setup)   # Task 11
-    sub.add_parser("install-launchd").set_defaults(func=cmd_install_launchd)
 
     loop = sub.add_parser("loop").add_subparsers(dest="loopcmd", required=True)
     a = loop.add_parser("add")

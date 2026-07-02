@@ -53,39 +53,15 @@ def test_render_plist_contains_essentials():
     xml = cli.render_plist(["/usr/bin/loopflow", "run"], "/Users/me/.loopflow")
     assert "com.loopflow.daemon" in xml
     assert "<key>KeepAlive</key>" in xml
-    assert "<key>RunAtLoad</key>" in xml
     assert "/usr/bin/loopflow" in xml
     assert "/Users/me/.loopflow" in xml
-    assert "/Users/me/.loopflow/daemon.log" in xml       # StandardOutPath 在 home 下
-    assert "/Users/me/.loopflow/daemon.err.log" in xml   # StandardErrorPath
-
-
-def test_install_launchd_writes_correct_plist(monkeypatch, tmp_path):
-    monkeypatch.setenv("LOOPFLOW_HOME", str(tmp_path))
-    # 假装 loopflow 装在这个绝对路径
-    monkeypatch.setattr(cli.shutil, "which",
-                        lambda n: "/abs/bin/loopflow" if n == "loopflow" else None)
-    dest = tmp_path / "com.loopflow.daemon.plist"
-    monkeypatch.setattr(cli, "_plist_path", lambda: str(dest))
-    cli.main(["install-launchd"])
-    xml = dest.read_text()
-    assert "/abs/bin/loopflow" in xml                 # 绝对路径,launchd 找得到
-    assert "<string>run</string>" in xml
-    assert "com.loopflow.daemon" in xml
-    assert "<key>KeepAlive</key>" in xml
-    assert str(tmp_path) in xml                        # LOOPFLOW_HOME + 日志路径
-
-
-def test_install_launchd_errors_without_loopflow(monkeypatch, tmp_path):
-    import pytest
-    monkeypatch.setenv("LOOPFLOW_HOME", str(tmp_path))
-    monkeypatch.setattr(cli.shutil, "which", lambda n: None)  # loopflow 不在 PATH
-    with pytest.raises(SystemExit):
-        cli.main(["install-launchd"])
 
 
 def test_setup_writes_agents_config(monkeypatch, tmp_path):
     monkeypatch.setenv("LOOPFLOW_HOME", str(tmp_path))
+    # 重定向 plist 路径,别在 darwin 上写真实 ~/Library/LaunchAgents
+    monkeypatch.setattr(cli, "_launchd_plist_path",
+                        lambda: str(tmp_path / "com.loopflow.daemon.plist"))
     # 假装本机装了 claude,没装 codex
     monkeypatch.setattr(core.shutil, "which",
                         lambda name: "/bin/claude" if name == "claude" else None)
@@ -103,3 +79,33 @@ def test_cli_run_wires_daemon(monkeypatch, tmp_path):
     monkeypatch.setattr(daemon, "run", lambda conn, agents, **k: seen.update(agents=agents))
     cli.main(["run"])
     assert seen["agents"] == {"x": "echo {prompt}"}
+
+
+def test_render_plist_has_runatload_and_logs():
+    xml = cli.render_plist(["/abs/loopflow", "run"], "/Users/me/.loopflow")
+    assert "<key>RunAtLoad</key>" in xml
+    assert "/Users/me/.loopflow/daemon.log" in xml
+    assert "/Users/me/.loopflow/daemon.err.log" in xml
+
+
+def test_setup_writes_launchd_plist_on_darwin(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOOPFLOW_HOME", str(tmp_path))
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    monkeypatch.setattr(cli.shutil, "which", lambda n: f"/abs/bin/{n}")
+    plist = tmp_path / "com.loopflow.daemon.plist"
+    monkeypatch.setattr(cli, "_launchd_plist_path", lambda: str(plist))
+    cli.main(["setup"])
+    txt = plist.read_text()
+    assert "/abs/bin/loopflow" in txt          # 绝对路径 console 脚本
+    assert "<string>run</string>" in txt
+    assert "<key>RunAtLoad</key>" in txt and "com.loopflow.daemon" in txt
+
+
+def test_setup_non_darwin_prints_hint(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("LOOPFLOW_HOME", str(tmp_path))
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli.shutil, "which", lambda n: None)
+    cli.main(["setup"])
+    out = capsys.readouterr().out
+    assert "systemd" in out
+    assert not (tmp_path / "com.loopflow.daemon.plist").exists()   # 非 darwin 不写 plist
