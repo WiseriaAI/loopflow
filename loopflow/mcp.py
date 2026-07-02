@@ -130,7 +130,8 @@ def create_workflow(id: str, name: str) -> dict:
 @mcp.tool()
 def emit_event(type: str, payload: str | None = None,
                dedup_key: str | None = None) -> dict:
-    """手动注入一个事件;dedup_key 撞车则丢弃。"""
+    """手动注入一个事件(系统外投递入口);dedup_key 撞车则丢弃。
+    Loop 间流转不走这里,用 stdout 打印 EMIT 行(可被 journal,崩溃重放不重不漏,见 ADR-0002)。"""
     with closing(_conn()) as conn:
         eid = core.emit_event(conn, type, payload=payload, dedup_key=dedup_key)
     if eid is None:

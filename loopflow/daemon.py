@@ -49,6 +49,13 @@ def poll_once(conn, agents, now=None, run=exec_agent):
         if loop["gate"] and not ev["acked"]:
             core.mark(conn, ev["id"], "waiting_human")  # F9 人机 gate
             continue
+        # journal 命中:既往已成功执行(崩溃在 mark 前) → 补发下游 + 标 done,不重跑 agent
+        if ev["exit_code"] == 0 and ev["loop_id"]:
+            for i, (etype, payload) in enumerate(core.parse_emits(ev["output_summary"])):
+                core.emit_event(conn, etype, payload=payload,
+                                dedup_key=f"ev{ev['id']}:{i}")
+            core.mark(conn, ev["id"], "done")
+            continue
         template = agents.get(loop["agent"])
         if template is None:
             core.record_run(conn, ev["id"], loop["id"], 127,
@@ -59,8 +66,9 @@ def poll_once(conn, agents, now=None, run=exec_agent):
         code, out = run(template, prompt, loop["workdir"], loop["timeout"])
         core.record_run(conn, ev["id"], loop["id"], code, core.grep_emit(out))
         if code == 0:
-            for etype, payload in core.parse_emits(out):    # F5 事件流转
-                core.emit_event(conn, etype, payload=payload)
+            for i, (etype, payload) in enumerate(core.parse_emits(out)):  # F5 事件流转
+                core.emit_event(conn, etype, payload=payload,
+                                dedup_key=f"ev{ev['id']}:{i}")
             core.mark(conn, ev["id"], "done")
         else:
             core.bump_attempts(conn, ev["id"])              # 下轮重试直到 MAX
