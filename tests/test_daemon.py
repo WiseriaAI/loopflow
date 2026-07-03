@@ -13,6 +13,10 @@ def _fake_run(outputs):
     return run
 
 
+def _run_must_not_be_called(template, prompt, workdir, timeout):
+    raise AssertionError("journal 命中时不应再拉 agent")
+
+
 def test_cron_due_enqueues_once_per_minute(db):
     core.register_loop(db, "triage", "cron:* * * * *", "claude", "p")
     now = datetime(2026, 7, 2, 13, 37)
@@ -122,3 +126,71 @@ def test_run_sleeps_between_polls(db, monkeypatch):
     except KeyboardInterrupt:
         pass
     assert slept and slept[0] == 7
+
+
+def test_journal_hit_skips_agent_rerun(db):
+    core.register_loop(db, "triage", "event:go", "claude", "p")
+    eid = core.emit_event(db, "go")
+    # 模拟:首轮 record_run 已落库(exit_code=0 + EMIT 行),崩溃在 mark 之前(仍 pending)
+    core.record_run(db, eid, "triage", 0, "EMIT ready issue-1")
+    daemon.poll_once(db, {"claude": "x"}, now=datetime(2026, 7, 2, 1, 0),
+                     run=_run_must_not_be_called)
+    assert core.status(db)["done"] == 1            # go 事件已 done
+    pend = core.list_events(db, status="pending")
+    assert len(pend) == 1                          # 下游恰好一份
+    assert pend[0]["type"] == "ready" and pend[0]["payload"] == "issue-1"
+
+
+def test_journal_replay_emit_is_idempotent(db):
+    core.register_loop(db, "triage", "event:go", "claude", "p")
+    eid = core.emit_event(db, "go")
+    # 首轮 record_run 写全两条 EMIT,但崩溃在只 emit 了第一条时
+    core.record_run(db, eid, "triage", 0, "EMIT ready a\nEMIT ready b")
+    assert core.emit_event(db, "ready", payload="a", dedup_key=f"ev{eid}:0") is not None
+    # 第二轮:journal 命中补发,dedup 挡掉重复的第一条
+    daemon.poll_once(db, {"claude": "x"}, now=datetime(2026, 7, 2, 1, 0),
+                     run=_run_must_not_be_called)
+    ready = [e for e in core.list_events(db) if e["type"] == "ready"]
+    assert sorted(e["payload"] for e in ready) == ["a", "b"]   # 恰好两条,无重复
+
+
+def test_replay_reruns_agent(db):
+    core.register_loop(db, "triage", "event:go", "claude", "p")
+    eid = core.emit_event(db, "go")
+    daemon.poll_once(db, {"claude": "x"}, now=datetime(2026, 7, 2, 1, 0),
+                     run=_fake_run([(0, "EMIT ready x")]))
+    assert core.status(db)["done"] == 1
+    core.replay(db, eid)                      # 清 journal → 重新 pending
+    called = {"n": 0}
+
+    def run(template, prompt, workdir, timeout):
+        called["n"] += 1
+        return (0, "")
+
+    daemon.poll_once(db, {"claude": "x"}, now=datetime(2026, 7, 2, 1, 0), run=run)
+    assert called["n"] == 1                    # journal 已清,agent 被再次调用
+
+
+def test_journal_hit_completes_even_if_loop_deleted(db):
+    core.register_loop(db, "triage", "event:go", "claude", "p")
+    eid = core.emit_event(db, "go")
+    core.record_run(db, eid, "triage", 0, "EMIT ready issue-1")  # 已成功,崩溃在 mark 前
+    core.remove_loop(db, "triage")                               # 崩溃窗口内 loop 被删
+    daemon.poll_once(db, {"claude": "x"}, now=datetime(2026, 7, 2, 1, 0),
+                     run=_run_must_not_be_called)
+    assert core.status(db)["done"] == 1                          # 收尾不依赖拓扑
+    pend = core.list_events(db, status="pending")
+    assert len(pend) == 1 and pend[0]["type"] == "ready"         # 下游没丢
+
+
+def test_replay_rerun_suppresses_duplicate_downstream(db):
+    core.register_loop(db, "triage", "event:go", "claude", "p")
+    eid = core.emit_event(db, "go")
+    daemon.poll_once(db, {"claude": "x"}, now=datetime(2026, 7, 2, 1, 0),
+                     run=_fake_run([(0, "EMIT ready x")]))
+    assert len([e for e in core.list_events(db) if e["type"] == "ready"]) == 1
+    core.replay(db, eid)                       # 真重跑 agent(下游 dedup 仍抑制重复)
+    daemon.poll_once(db, {"claude": "x"}, now=datetime(2026, 7, 2, 1, 0),
+                     run=_fake_run([(0, "EMIT ready x")]))
+    ready = [e for e in core.list_events(db) if e["type"] == "ready"]
+    assert len(ready) == 1                     # dedup_key=ev{eid}:0 撞旧 → 下游仍一条

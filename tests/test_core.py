@@ -100,6 +100,17 @@ def test_replay_resets_attempts_and_pending(db):
     assert ev["id"] == eid and ev["attempts"] == 0
 
 
+def test_replay_clears_journal(db):
+    eid = core.emit_event(db, "go")
+    core.record_run(db, eid, "triage", 0, "EMIT ready x")   # 模拟已成功执行
+    core.mark(db, eid, "done")
+    core.replay(db, eid)
+    ev = core.list_events(db, status="pending")[0]
+    assert ev["id"] == eid and ev["attempts"] == 0
+    assert ev["exit_code"] is None            # journal 已清 → 下轮真重跑
+    assert ev["output_summary"] is None
+
+
 def test_status_counts_by_status(db):
     a = core.emit_event(db, "e")
     b = core.emit_event(db, "e2")

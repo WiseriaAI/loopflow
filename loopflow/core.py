@@ -171,8 +171,8 @@ def ack(conn, event_id):
 
 
 def replay(conn, event_id):
-    conn.execute("UPDATE events SET status='pending', attempts=0 WHERE id=?",
-                 (event_id,))
+    conn.execute("UPDATE events SET status='pending', attempts=0, "
+                 "exit_code=NULL, output_summary=NULL WHERE id=?", (event_id,))
     conn.commit()
 
 
