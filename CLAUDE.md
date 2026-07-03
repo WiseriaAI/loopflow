@@ -38,3 +38,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## 测试约定
 
 `conftest.py` 提供 `db` fixture(tmp_path 建库)。测试注入 `run=` 假 agent、`sleep=`/`once=` 控制循环,避免真起 subprocess/常驻。自动化够不到的实盘验收见 `docs/acceptance-manual.md`(真 `claude -p` headless 契约、launchd 保活等,手动逐条勾)。
+
+## 文档目录
+
+概念与决策的权威在本 repo,不在 obsidian:
+
+- **`CONTEXT.md`**(根)— 词汇表,项目术语的唯一权威(事件/Loop/Run/Workflow/EMIT 等)。用词冲突以它为准。
+- **`docs/adr/`** — 架构决策记录(点对点消费、stdout EMIT 唯一规范通道、Workflow 指分组等)。改动触及已有 ADR 的立场时先读 ADR。
+- **`docs/specs/`** — 实施 spec(如 `generic-architecture-impl.md`)。
+- **`docs/plans/`** — 计划类中间成果(按需创建)。
+
+**约定**:specs/plans/ADR 等中间成果一律放 `docs/**`;obsidian(`wiki/projects/loopflow/`)只放愿景/知识页(通用架构、Spec、PRD),不放实施文档。
