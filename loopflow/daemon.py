@@ -39,6 +39,14 @@ def poll_once(conn, agents, now=None, run=exec_agent):
 
     # 2) 处理 pending 事件(快照;本轮新 emit 的下轮再处理)
     for ev in core.list_events(conn, status="pending"):
+        # journal 命中:既往已成功执行(崩溃在 mark 前) → 补发下游 + 标 done,不重跑 agent。
+        # 置于拓扑匹配之前:已完成的 run 收尾与当前 loop 是否存在/gated 无关。
+        if ev["exit_code"] == 0 and ev["loop_id"]:
+            for i, (etype, payload) in enumerate(core.parse_emits(ev["output_summary"])):
+                core.emit_event(conn, etype, payload=payload,
+                                dedup_key=f"ev{ev['id']}:{i}")
+            core.mark(conn, ev["id"], "done")
+            continue
         loop = _match_loop(conn, ev)
         if loop is None:
             core.mark(conn, ev["id"], "done")
@@ -48,13 +56,6 @@ def poll_once(conn, agents, now=None, run=exec_agent):
             continue
         if loop["gate"] and not ev["acked"]:
             core.mark(conn, ev["id"], "waiting_human")  # F9 人机 gate
-            continue
-        # journal 命中:既往已成功执行(崩溃在 mark 前) → 补发下游 + 标 done,不重跑 agent
-        if ev["exit_code"] == 0 and ev["loop_id"]:
-            for i, (etype, payload) in enumerate(core.parse_emits(ev["output_summary"])):
-                core.emit_event(conn, etype, payload=payload,
-                                dedup_key=f"ev{ev['id']}:{i}")
-            core.mark(conn, ev["id"], "done")
             continue
         template = agents.get(loop["agent"])
         if template is None:
