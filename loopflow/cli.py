@@ -3,7 +3,7 @@ import os
 import shutil
 import sys
 
-from loopflow import core, daemon
+from loopflow import core, daemon, web
 
 
 def render_plist(program_args, home):
@@ -141,6 +141,10 @@ def cmd_history(args):
                 ["id", "type", "status", "exit_code", "loop_id"])
 
 
+def cmd_web(args):
+    web.serve(port=args.port, open_browser=not args.no_open)
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="loopflow")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -181,6 +185,11 @@ def build_parser():
     em.set_defaults(func=cmd_emit)
 
     sub.add_parser("status").set_defaults(func=cmd_status)
+
+    w = sub.add_parser("web")
+    w.add_argument("--port", type=int, default=8787)
+    w.add_argument("--no-open", action="store_true")
+    w.set_defaults(func=cmd_web)
 
     ak = sub.add_parser("ack")
     ak.add_argument("event_id", type=int)

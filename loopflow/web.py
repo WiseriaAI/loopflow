@@ -371,3 +371,35 @@ def render_page(conn, now=None, probe=None):
 <div class="right">{_render_events(conn)}</div>
 </div>
 <script>{JS}</script></body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path not in ("/", "/index.html"):
+            self.send_error(404)
+            return
+        # 每次请求开一条新连接(sqlite3 连接不跨线程),用 closing 关掉。
+        # 注意:`with sqlite3.connect(...)` 只提交事务、**不关连接** —— 看板每 5s 刷一次,
+        # 不关就是 FD 泄漏(MCP 当初踩过同一个坑,见 CLAUDE.md)。
+        with closing(core.connect(core.db_path())) as conn:
+            body = render_page(conn).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass                                # 别把每次自动刷新都刷进终端
+
+
+def serve(port=8787, open_browser=True):
+    url = f"http://127.0.0.1:{port}"
+    httpd = HTTPServer(("127.0.0.1", port), Handler)   # 只绑本机 —— 故无需认证
+    print(f"loopflow 看板: {url}   （Ctrl-C 停）")
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n停了。")
