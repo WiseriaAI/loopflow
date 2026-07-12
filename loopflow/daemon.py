@@ -67,7 +67,9 @@ def poll_once(conn, agents, now=None, run=exec_agent):
             core.mark(conn, ev["id"], "dead")
             continue
         prompt = core.render_prompt(loop["prompt"], ev["type"], ev["payload"])
-        core.set_running(conn, loop["id"], now=now)
+        # 不传 now:now 是这一轮开始的时刻,但 poll_once 串行排空 pending,
+        # 一轮可能跨几小时 —— running_since 要的是这个 agent 真正开跑的时刻。
+        core.set_running(conn, loop["id"])
         try:
             code, out = run(template, prompt, loop["workdir"], loop["timeout"])
         finally:
