@@ -86,7 +86,27 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 - 左栏 loop 行显示：id、触发方式（cron 表达式 / 事件名）、agent、gate 标记、最近一次 run 的成败。
 - 右栏 dead 事件高亮；每行 `<details>` 展开显示 payload 全文 + `output_summary`（即 agent 打印的 EMIT 行）。
 
-视觉稿先在 Paper 出（画板：Loopflow WebUI），再翻译成 HTML。
+### 4.1 视觉系统
+
+Paper 文件 `Loopflow WebUI`，两块画板：`Dashboard — 健康态`（1280×860 全页）、`状态变体 — 故障态`（轮询停摆 / 未运行 / 死信行）。写 CSS 时以画板取值为准。
+
+配色取自 **maritime**（海雾灰 × 深海军蓝）。选它是因为航海信号灯天然给出语义色——右舷绿 / 左舷红 / 钠灯琥珀，三种状态色和底色出自同一场景，不像贴上去的。
+
+| CSS 变量 | 值 | 用途 |
+|---|---|---|
+| `--color-bg` | `#EEF1F3` | 页底 |
+| `--color-surface` | `#FFFFFF` | 面板 / 展开态行 |
+| `--color-ink` | `#0B1B2B` | 主文字 |
+| `--color-muted` | `#6B7C8C` | 次要文字、列头 |
+| `--color-line` | `#D3DAE0` | 分隔线（行分隔用更浅的 `#E7EBEE`） |
+| `--color-accent` | `#1B4F8A` | workflow 名、EMIT 块左边框、命令文本 |
+| `--color-ok` | `#0F8A5F` | 健康 / done |
+| `--color-dead` | `#C2382F` | 轮询停摆 / 未运行 / dead（行底 `#FCF1F0`） |
+| `--color-wait` | `#C78A16` | waiting_human（行底 `#FDF8EE`，文字用更深的 `#8A5F0A` 保对比度） |
+
+字型：**Inter** 做界面（28/600 wordmark，22/600 状态词与计数，13/500 行文，11px 全大写 + 0.1em 字距做分区标签），**JetBrains Mono** 做所有需要逐字读的标识符——事件 id、事件类型、cron 表达式、payload、EMIT 输出。比例字体会让人看错 cron 表达式。
+
+三个语义色**只出现在状态上**，别处不用；结构性强调统一走海军蓝。
 
 ## 5. 测试
 
