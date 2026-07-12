@@ -204,3 +204,56 @@ def test_agents_config_roundtrip(tmp_path):
     agents = core.load_agents(p)
     assert agents["claude"] == "claude -p {prompt}"
     assert agents["codex"] == "codex exec {prompt}"
+
+
+def test_meta_kv_set_get_delete(db):
+    assert core.get_meta(db, "nope") is None
+    core.set_meta(db, "k", "v1")
+    assert core.get_meta(db, "k") == "v1"
+    core.set_meta(db, "k", "v2")          # upsert 覆盖
+    assert core.get_meta(db, "k") == "v2"
+    core.set_meta(db, "k", None)          # None = 删除
+    assert core.get_meta(db, "k") is None
+
+
+def test_beat_and_set_running(db):
+    from datetime import datetime
+    core.beat(db, now=datetime(2026, 7, 13, 10, 0, 0))
+    assert core.get_meta(db, "last_poll_at") == "2026-07-13T10:00:00"
+
+    core.set_running(db, "triage", now=datetime(2026, 7, 13, 10, 0, 5))
+    assert core.get_meta(db, "running_loop") == "triage"
+    assert core.get_meta(db, "running_since") == "2026-07-13T10:00:05"
+
+    core.set_running(db, None)            # 清空两个键
+    assert core.get_meta(db, "running_loop") is None
+    assert core.get_meta(db, "running_since") is None
+
+
+def test_emit_event_records_causation_id(db):
+    root = core.emit_event(db, "kick")
+    child = core.emit_event(db, "downstream", payload="p", causation_id=root)
+    rows = {r["id"]: r for r in core.list_events(db)}
+    assert rows[root]["causation_id"] is None      # 根事件
+    assert rows[child]["causation_id"] == root
+
+
+def test_event_chain_walks_root_to_leaves(db):
+    a = core.emit_event(db, "__cron__triage")                 # 根
+    b = core.emit_event(db, "confirm-ready", causation_id=a)
+    c = core.emit_event(db, "impl-ready", causation_id=b)
+    other = core.emit_event(db, "unrelated")                  # 另一趟,不该混进来
+
+    # 从链条中间任一节点问,都得到同一条完整的链
+    for probe in (a, b, c):
+        chain = [r["id"] for r in core.event_chain(db, probe)]
+        assert chain == [a, b, c], f"从 #{probe} 问链,得到 {chain}"
+
+    assert [r["id"] for r in core.event_chain(db, other)] == [other]
+
+
+def test_event_chain_includes_fanout_siblings(db):
+    root = core.emit_event(db, "__cron__triage")
+    x = core.emit_event(db, "a-ready", causation_id=root)
+    y = core.emit_event(db, "b-ready", causation_id=root)     # 同一次 run EMIT 两条
+    assert [r["id"] for r in core.event_chain(db, y)] == [root, x, y]

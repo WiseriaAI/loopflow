@@ -38,8 +38,10 @@ CREATE TABLE IF NOT EXISTS events (
   created_at     TEXT NOT NULL,
   dedup_key      TEXT UNIQUE,
   exit_code      INTEGER,
-  output_summary TEXT
+  output_summary TEXT,
+  causation_id   INTEGER
 );
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
 
@@ -49,6 +51,11 @@ def _now_iso():
 
 def init_schema(conn):
     conn.executescript(SCHEMA)
+    # 存量库补列(新库已在 SCHEMA 里建好,这里会抛 duplicate column name,吞掉即幂等)
+    try:
+        conn.execute("ALTER TABLE events ADD COLUMN causation_id INTEGER")
+    except sqlite3.OperationalError:
+        pass
     conn.commit()
 
 
@@ -134,12 +141,44 @@ def get_workflow_status(conn, wf_id):
     return {"workflow": dict(wf) if wf else None, "loops": rows}
 
 
-def emit_event(conn, type, payload=None, dedup_key=None):
+def set_meta(conn, key, value):
+    if value is None:
+        conn.execute("DELETE FROM meta WHERE key=?", (key,))
+    else:
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+    conn.commit()
+
+
+def get_meta(conn, key):
+    r = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return r["value"] if r else None
+
+
+def beat(conn, now=None):
+    """daemon 每轮轮询打一次心跳 —— 看板据此判断轮询循环是否还在转。"""
+    set_meta(conn, "last_poll_at", (now or datetime.now()).isoformat(timespec="seconds"))
+
+
+def set_running(conn, loop_id, now=None):
+    """标记正在执行的 loop。exec_agent 是同步阻塞的,长跑 agent 期间心跳必然陈旧;
+    有这个标记,看板才能把「正在跑 agent」和「轮询卡死」区分开。loop_id=None 即清空。"""
+    if loop_id is None:
+        set_meta(conn, "running_loop", None)
+        set_meta(conn, "running_since", None)
+    else:
+        set_meta(conn, "running_loop", loop_id)
+        set_meta(conn, "running_since",
+                 (now or datetime.now()).isoformat(timespec="seconds"))
+
+
+def emit_event(conn, type, payload=None, dedup_key=None, causation_id=None):
     try:
         cur = conn.execute(
-            "INSERT INTO events (type, payload, status, attempts, created_at, dedup_key) "
-            "VALUES (?, ?, 'pending', 0, ?, ?)",
-            (type, payload, _now_iso(), dedup_key))
+            "INSERT INTO events (type, payload, status, attempts, created_at, "
+            "dedup_key, causation_id) VALUES (?, ?, 'pending', 0, ?, ?, ?)",
+            (type, payload, _now_iso(), dedup_key, causation_id))
         conn.commit()
         return cur.lastrowid
     except sqlite3.IntegrityError:
@@ -198,6 +237,33 @@ def query_history(conn, loop_id=None, limit=50):
             (loop_id, limit)).fetchall()
     return conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?",
                         (limit,)).fetchall()
+
+
+def event_chain(conn, event_id):
+    """该事件所属那一趟流程的全部事件:先顺 causation_id 上溯到根,再从根下探。
+
+    ADR-0003:「一趟流程」不设实体,由因果链的根事件标识。
+    """
+    root, seen = event_id, {event_id}
+    while True:
+        r = conn.execute("SELECT causation_id FROM events WHERE id=?",
+                         (root,)).fetchone()
+        if r is None or r["causation_id"] is None or r["causation_id"] in seen:
+            break                       # seen 兜环:pipeline 成环时不至于死循环
+        root = r["causation_id"]
+        seen.add(root)
+
+    chain, queue = [], [root]
+    while queue:
+        row = conn.execute("SELECT * FROM events WHERE id=?",
+                           (queue.pop(0),)).fetchone()
+        if row is None:
+            continue
+        chain.append(row)
+        queue += [c["id"] for c in conn.execute(
+            "SELECT id FROM events WHERE causation_id=? ORDER BY id",
+            (row["id"],)).fetchall()]
+    return sorted(chain, key=lambda r: r["id"])
 
 
 def _match_field(field, value, lo, hi):
