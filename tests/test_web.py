@@ -308,6 +308,36 @@ def test_render_page_shows_workflow_with_zero_loops(db):
     assert "0 loops" in page
 
 
+def test_http_server_serves_page_and_404s_unknown_path(db, monkeypatch, tmp_path):
+    """Handler/serve 目前零覆盖 —— 它们是唯一把 env→DB路径→真 HTTP 串起来的路径。"""
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import HTTPServer
+
+    monkeypatch.setenv("LOOPFLOW_HOME", str(tmp_path))
+    core.connect(str(tmp_path / "loopflow.db")).close()      # 建库
+
+    httpd = HTTPServer(("127.0.0.1", 0), web.Handler)        # 0 = 让 OS 挑空闲端口
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        r = urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5)
+        assert r.status == 200
+        assert r.headers["Content-Type"] == "text/html; charset=utf-8"
+        assert "loopflow" in r.read().decode()
+
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/nope", timeout=5)
+            assert False, "未知路径应当 404"
+        except urllib.error.HTTPError as e:
+            assert e.code == 404
+    finally:
+        httpd.shutdown()
+        t.join(timeout=5)
+
+
 def test_http_server_serves_page_with_query_string(db, monkeypatch, tmp_path):
     """`/?x=1`(浏览器刷新/缓存破除时常见)不能被精确匹配漏掉 —— 应当等价于 `/`。"""
     import threading

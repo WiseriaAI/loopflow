@@ -302,14 +302,31 @@ def test_event_chain_includes_fanout_siblings(db):
 
 def test_event_chain_survives_cycle(db):
     """因果图成环时不能死循环 —— 看板每刷一次页每行都调 event_chain,
-    单线程 server 上一条坏数据会把整个页面永久冻死。"""
+    单线程 server 上一条坏数据会把整个页面永久冻死。
+
+    用 signal.alarm 兜底:如果将来有人把 visited 兜环去掉,这条测试要
+    FAIL/ERROR,不能永久挂住把整个回归门禁(./scripts/regression.sh)拖死。
+    本机没有 timeout(1),pytest-timeout 违反"不新增依赖" —— signal.alarm
+    是零依赖的标准库方案。
+    """
+    import signal
+
+    def _boom(signum, frame):
+        raise TimeoutError("event_chain 死循环了 —— 环检测被破坏")
+
     a = core.emit_event(db, "a")
     b = core.emit_event(db, "b", causation_id=a)
     c = core.emit_event(db, "c", causation_id=b)
     db.execute("UPDATE events SET causation_id=? WHERE id=?", (c, a))   # a→c→b→a
     db.commit()
 
-    chain = [r["id"] for r in core.event_chain(db, a)]      # 不挂死就是通过
+    old = signal.signal(signal.SIGALRM, _boom)
+    signal.alarm(5)                     # 兜住死循环:挂死会拖垮整个回归门禁
+    try:
+        chain = [r["id"] for r in core.event_chain(db, a)]
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
 
     assert chain == [a, b, c]                              # 每个节点恰好一次,不重复
 
