@@ -335,3 +335,13 @@ def test_causation_id_is_indexed(db):
 
     assert "idx_events_causation" in detail, f"没走索引: {detail}"
     assert "SCAN events" not in detail, f"在全表扫: {detail}"
+
+
+def test_event_chain_only_selects_needed_columns(db):
+    """event_chain 只有一个调用方(web.py `_chain_cached`),所有消费者
+    (web + 全部测试)只读 r["id"] 和 r["causation_id"] —— SELECT * 物化整个
+    连通分量,内存随链长线性(6 万节点 153MB),没必要带上其它列。"""
+    a = core.emit_event(db, "a", payload="不该被 event_chain 拉出来的大字段")
+    row = core.event_chain(db, a)[0]
+
+    assert set(row.keys()) == {"id", "causation_id"}

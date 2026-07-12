@@ -255,15 +255,18 @@ def _render_loop(conn, loop):
 
 def _render_topology(conn):
     loops = core.list_loops(conn)
-    if not loops:
+    workflows = core.list_workflows(conn)
+    if not loops and not workflows:
         return ('<div class="lbl">WORKFLOW · LOOP</div>'
                 '<div class="empty">还没有 loop —— '
                 '<code>loopflow loop add ...</code></div>')
 
-    groups = {}                             # workflow_id(None=未分组) → [loop]
+    # 先用 workflow 播种(哪怕它还没挂任何 loop),loop 再各自归位 ——
+    # 否则刚建好还没挂 loop 的 workflow 完全不可见,像是创建失败了
+    groups = {w["id"]: [] for w in workflows}   # workflow_id(None=未分组) → [loop]
     for l in loops:
         groups.setdefault(l["workflow_id"], []).append(l)
-    names = {w["id"]: w["name"] for w in core.list_workflows(conn)}
+    names = {w["id"]: w["name"] for w in workflows}
 
     out = '<div class="lbl">WORKFLOW · LOOP</div>'
     for wf_id, ls in sorted(groups.items(), key=lambda kv: (kv[0] is None, kv[0])):

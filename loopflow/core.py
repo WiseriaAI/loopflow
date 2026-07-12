@@ -250,7 +250,8 @@ def event_chain(conn, event_id):
     ADR-0003:「一趟流程」不设实体,由因果链的根事件标识。
     """
     def row(eid):
-        return conn.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
+        return conn.execute(
+            "SELECT id, causation_id FROM events WHERE id=?", (eid,)).fetchone()
 
     if row(event_id) is None:
         return []

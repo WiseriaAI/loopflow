@@ -294,6 +294,20 @@ def test_serve_exits_cleanly_when_port_in_use():
         s.close()
 
 
+def test_render_page_shows_workflow_with_zero_loops(db):
+    """刚建好还没挂 loop 的 workflow 完全看不见 —— 页面显示"还没有 loop",
+    像是 workflow 创建失败了(_render_topology 只从 list_loops() 建分组)。"""
+    core.create_workflow(db, "wf1", "有 loop 的组")
+    core.create_workflow(db, "wf2", "空分组")
+    core.register_loop(db, "triage", "event:kick", "claude", "p", workflow_id="wf1")
+
+    page = web.render_page(db, probe=_probe())
+
+    assert "wf2" in page
+    assert "空分组" in page
+    assert "0 loops" in page
+
+
 def test_http_server_serves_page_with_query_string(db, monkeypatch, tmp_path):
     """`/?x=1`(浏览器刷新/缓存破除时常见)不能被精确匹配漏掉 —— 应当等价于 `/`。"""
     import threading
