@@ -248,8 +248,23 @@ def _render_topology(conn):
     return out
 
 
-def _render_chain(conn, ev):
-    chain = core.event_chain(conn, ev["id"])
+def _chain_cached(conn, event_id, cache):
+    """同一趟的 50 行只走一遍因果图。
+
+    不 memo 的话:一条 runaway loop 攒出的长链(CLAUDE.md 记着 v0 无环检测,
+    自环 Loop 每 5s 拉起一次永不停止)会让每次刷页发几十万条 SQL、耗时数秒 ——
+    单线程 server 上,看板恰好在你最需要它的时候卡死。
+    """
+    if event_id in cache:
+        return cache[event_id]
+    chain = core.event_chain(conn, event_id)
+    for r in chain:
+        cache[r["id"]] = chain      # 一趟里的每个节点都指向同一条链
+    return chain
+
+
+def _render_chain(conn, ev, cache):
+    chain = _chain_cached(conn, ev["id"], cache)
     if len(chain) < 2:
         return ('<div class="kv"><span>这一趟</span>'
                 '<span class="t-muted">只有本条 —— 没有上下游</span></div>')
@@ -269,6 +284,7 @@ def _render_events(conn):
                 '<div class="empty">还没有事件 —— daemon 起来后 cron 到点会自动投递,'
                 '或 <code>loopflow emit &lt;type&gt;</code> 手动注入</div>')
 
+    cache = {}                       # 根事件 → 链;50 行同属一趟时只走一遍图
     rows = ""
     for ev in evs:
         st = ev["status"]
@@ -291,7 +307,7 @@ def _render_events(conn):
 展开 payload / EMIT / 因果链</summary><div class="detail">
 <div class="kv"><span>消费 loop</span><span class="mono">{_e(ev['loop_id']) or '—'}</span></div>
 <div class="kv"><span>payload</span><span class="mono t-muted">{_e(ev['payload']) or '（空）'}</span></div>
-{emit}{_render_chain(conn, ev)}
+{emit}{_render_chain(conn, ev, cache)}
 </div></details></td></tr>"""
 
     return f"""<div class="lbl">事件流</div>
@@ -300,11 +316,19 @@ def _render_events(conn):
 <tbody>{rows}</tbody></table>"""
 
 
+def _db_path(conn):
+    """从 conn 自己问出库路径 —— 不读环境变量,否则页面会显示一个它没在渲染的库。"""
+    for _, name, file in conn.execute("PRAGMA database_list").fetchall():
+        if name == "main":
+            return file or "(内存库)"
+    return "?"
+
+
 def render_page(conn, now=None, probe=None):
     h = health(conn, now=now, probe=probe)
     return f"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <title>loopflow</title><style>{CSS}</style></head><body>
-<header><div><h1>loopflow</h1> <span class="sub">{_e(core.db_path())}</span></div>
+<header><div><h1>loopflow</h1> <span class="sub">{_e(_db_path(conn))}</span></div>
 <span class="sub">每 5 秒自动刷新（展开时暂停）</span></header>
 <div class="body">
 <div class="left">

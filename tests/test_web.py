@@ -134,3 +134,40 @@ def test_render_page_empty_db_does_not_crash(db):
     page = web.render_page(db, probe=_probe(pid=None, launchd=False))
     assert "loopflow" in page
     assert "还没有 loop" in page          # 空态有话说,不是一片空白
+
+
+def test_render_events_walks_each_chain_once(db):
+    """50 行同属一趟时,因果图只该走一遍。
+
+    不 memo 的话,一条 runaway loop 攒出的长链会让每次刷页发几十万条 SQL、
+    耗时数秒 —— 单线程 server 上看板会在你最需要它时卡死。
+    """
+    core.register_loop(db, "l", "event:kick", "fake", "p")
+    prev = core.emit_event(db, "kick")
+    for i in range(60):                          # 一条 61 节点的长链
+        prev = core.emit_event(db, f"e{i}", causation_id=prev)
+
+    n = 0
+
+    def count(_sql):
+        nonlocal n
+        n += 1
+
+    db.set_trace_callback(count)
+    try:
+        web.render_page(db, probe=lambda: (None, False))
+    finally:
+        db.set_trace_callback(None)
+
+    # memo 后是数百条;不 memo 是上万条(50 行 × 61 节点的重复图走)
+    assert n < 1000, f"render_page 发了 {n} 条 SQL —— 因果链没被 memo"
+
+
+def test_render_page_shows_the_db_it_actually_renders(db):
+    """页头的库路径必须来自 conn 自己,不能来自环境变量 —— 否则页面在骗人。"""
+    real = [r[2] for r in db.execute("PRAGMA database_list").fetchall()
+            if r[1] == "main"][0]
+
+    page = web.render_page(db, probe=lambda: (None, False))
+
+    assert real in page                          # 显示的就是正在渲染的这个库
