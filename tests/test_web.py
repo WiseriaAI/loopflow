@@ -74,3 +74,63 @@ def test_probe_process_survives_missing_pgrep(monkeypatch):
     monkeypatch.setattr(subprocess, "run", boom)
     monkeypatch.setattr(web.sys, "platform", "linux")
     assert web.probe_process() == (None, None)          # 探测失败不炸,降级
+
+
+def test_ago_clamps_negative(db):
+    """时钟回拨时不该渲染出「-30 秒前」。"""
+    now = datetime(2026, 7, 13, 10, 0, 0)
+    future = (now + timedelta(seconds=30)).isoformat(timespec="seconds")
+    assert web._ago(future, now) == "0 秒前"
+
+
+def test_render_page_shows_loops_workflows_and_counts(db):
+    core.create_workflow(db, "pipe", "分诊线")
+    core.register_loop(db, "triage", "cron:0 */6 * * *", "claude", "扫 issue",
+                       workflow_id="pipe")
+    core.register_loop(db, "confirm", "event:confirm-ready", "claude", "确认",
+                       gate=True, workflow_id="pipe")
+    core.emit_event(db, "kick")
+
+    page = web.render_page(db, now=datetime(2026, 7, 13, 10, 0, 0),
+                           probe=_probe(pid=None, launchd=False))
+
+    assert "triage" in page
+    assert "confirm" in page
+    assert "0 */6 * * *" in page          # cron 表达式原样可读
+    assert "分诊线" in page                # workflow 名
+    assert "GATE" in page                 # gate 标记
+    assert "未运行" in page                # daemon 状态
+    assert "pending" in page
+
+
+def test_render_page_shows_causal_chain_in_expanded_row(db):
+    core.register_loop(db, "triage", "event:kick", "fake", "p")
+    root = core.emit_event(db, "kick")
+    child = core.emit_event(db, "confirm-ready", payload="issue-482",
+                            causation_id=root)
+
+    page = web.render_page(db, probe=_probe())
+
+    # 一趟流程:两条事件的 id 应当出现在同一条链上
+    assert f"#{root}" in page
+    assert f"#{child}" in page
+    assert "issue-482" in page
+
+
+def test_render_page_escapes_agent_output(db):
+    """payload / EMIT 输出是 agent 吐的自由文本 —— 不转义会破页面。"""
+    core.register_loop(db, "triage", "event:kick", "fake", "p")
+    eid = core.emit_event(db, "kick", payload="<script>alert(1)</script>")
+    core.record_run(db, eid, "triage", 0, "EMIT x <img src=x onerror=alert(1)>")
+
+    page = web.render_page(db, probe=_probe())
+
+    assert "<script>alert(1)</script>" not in page
+    assert "&lt;script&gt;" in page
+    assert "onerror=alert(1)>" not in page
+
+
+def test_render_page_empty_db_does_not_crash(db):
+    page = web.render_page(db, probe=_probe(pid=None, launchd=False))
+    assert "loopflow" in page
+    assert "还没有 loop" in page          # 空态有话说,不是一片空白

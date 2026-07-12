@@ -40,7 +40,7 @@ def probe_process():
 def _ago(iso, now):
     if not iso:
         return None
-    s = int((now - datetime.fromisoformat(iso)).total_seconds())
+    s = max(int((now - datetime.fromisoformat(iso)).total_seconds()), 0)   # 夹负:时钟回拨不该渲染成 "-30 秒前"
     if s < 60:
         return f"{s} 秒前"
     if s < 3600:
@@ -75,3 +75,243 @@ def health(conn, now=None, probe=None):
             "beat": beat, "beat_ago": _ago(beat, now),
             "pid": pid, "launchd": launchd,
             "running": running, "running_ago": _ago(since, now)}
+
+
+CSS = """
+:root{
+  --bg:#EEF1F3; --surface:#FFFFFF; --ink:#0B1B2B; --muted:#6B7C8C;
+  --line:#D3DAE0; --row:#E7EBEE; --accent:#1B4F8A;
+  --ok:#0F8A5F; --dead:#C2382F; --wait:#C78A16;
+  --ui:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font:400 13px/1.5 var(--ui)}
+code,.mono{font-family:var(--mono)}
+header{display:flex;align-items:baseline;justify-content:space-between;
+  padding:28px 32px 20px;border-bottom:1px solid var(--line)}
+header h1{font-size:28px;font-weight:600;letter-spacing:-.02em}
+.sub{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.body{display:flex;align-items:stretch;min-height:calc(100vh - 90px)}
+.left{width:380px;flex-shrink:0;padding:24px 28px 24px 32px;
+  border-right:1px solid var(--line);display:flex;flex-direction:column;gap:28px}
+.right{flex:1;padding:24px 32px 24px 28px;display:flex;flex-direction:column;gap:14px}
+.lbl{font-size:11px;font-weight:600;letter-spacing:.1em;color:var(--muted)}
+.state{display:flex;align-items:center;gap:10px;margin:14px 0}
+.state b{font-size:22px;font-weight:600;letter-spacing:-.01em}
+.dot{width:9px;height:9px;border-radius:99px;flex-shrink:0}
+.dot.sm{width:7px;height:7px}
+.ok{background:var(--ok)} .dead{background:var(--dead)}
+.wait{background:var(--wait)} .idle{background:var(--line)} .busy{background:var(--accent)}
+.t-ok{color:var(--ok)} .t-dead{color:var(--dead)}
+.t-wait{color:#8A5F0A} .t-busy{color:var(--accent)} .t-muted{color:var(--muted)}
+.kv{display:flex;gap:12px;align-items:baseline;margin-bottom:7px}
+.kv span:first-child{width:56px;flex-shrink:0;font-size:12px;color:var(--muted)}
+.counts{display:flex}
+.counts div{flex:1}
+.counts b{display:block;font-family:var(--mono);font-size:22px;font-weight:500}
+.counts span{font-size:11px;font-weight:500;color:var(--muted)}
+.wf{margin-bottom:20px}
+.wf>h3{font-size:13px;font-weight:600;color:var(--accent);display:inline}
+.wf>.n{font-size:12px;color:var(--muted);margin-left:8px}
+.loops{border-left:2px solid var(--line);padding-left:12px;margin-top:10px}
+.loop{display:flex;gap:9px;margin-bottom:12px}
+.loop .dot{margin-top:5px}
+.loop .b{flex:1}
+.loop .r1{display:flex;justify-content:space-between;align-items:baseline}
+.loop .id{font-family:var(--mono);font-size:13px;font-weight:500}
+.loop .ag{font-size:11px;color:var(--muted)}
+.loop .tr{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:3px}
+.gate{padding:1px 5px;margin-left:7px;border-radius:3px;background:#F6EAD2;
+  font-size:10px;font-weight:600;letter-spacing:.04em;color:#8A5F0A}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:11px;font-weight:500;color:var(--muted);
+  padding:0 8px 8px;border-bottom:1px solid var(--line)}
+th.r,td.r{text-align:right}
+tbody tr{border-bottom:1px solid var(--row)}
+tr.s-dead{background:#FCF1F0}
+tr.s-waiting_human{background:#FDF8EE}
+td{padding:11px 8px;vertical-align:middle}
+td.id,td.exit,td.t{font-family:var(--mono);font-size:12px;color:var(--muted)}
+td.ty{font-family:var(--mono);font-size:13px;font-weight:500}
+td.pl{font-family:var(--mono);font-size:12px;color:var(--muted)}
+td.st{font-size:12px;font-weight:500}
+summary{cursor:pointer;list-style:none;font-size:11px;color:var(--accent)}
+summary::-webkit-details-marker{display:none}
+.detail{padding:2px 8px 16px 71px;background:var(--surface)}
+.detail .kv span:first-child{width:64px;font-size:11px;font-weight:500}
+.emit{padding:10px 12px;background:#F3F6F8;border-left:2px solid var(--accent);
+  border-radius:0 4px 4px 0;font-family:var(--mono);font-size:12px;white-space:pre-wrap}
+.chip{padding:2px 7px;border-radius:4px;background:#EDF1F5;
+  font-family:var(--mono);font-size:12px}
+.chip.me{background:var(--accent);color:#fff;font-weight:500}
+.empty{color:var(--muted);font-size:12px;padding:16px 8px}
+"""
+
+# 展开着 <details> 时暂停刷新 —— 否则你正读 EMIT 输出,5 秒后它自己收起来了
+JS = """
+setInterval(() => {
+  if (!document.querySelector('details[open]')) location.reload();
+}, 5000);
+"""
+
+
+def _e(v):
+    """转义 —— payload / EMIT 输出都是 agent 吐的自由文本,直接插会破页面。"""
+    return html.escape(str(v)) if v is not None else ""
+
+
+_DOT = {"done": "ok", "dead": "dead", "waiting_human": "wait", "pending": "idle"}
+_ST_TEXT = {"done": ("done", "t-ok"), "dead": ("dead", "t-dead"),
+            "waiting_human": ("等待 ack", "t-wait"), "pending": ("pending", "t-muted")}
+
+
+def _render_health(h):
+    rows = [("心跳", h["beat_ago"] or "无记录", "t-dead" if h["state"] in
+             ("stalled", "down") else ""),
+            ("进程", f"PID {h['pid']}" if h["pid"] else "未找到",
+             "" if h["pid"] else "t-dead")]
+    if h["launchd"] is not None:
+        rows.append(("launchd", "已加载" if h["launchd"] else "未加载",
+                     "" if h["launchd"] else "t-dead"))
+    if h["running"]:
+        rows.insert(0, ("已执行", h["running_ago"] or "—", "t-busy"))
+
+    kv = "".join(
+        f'<div class="kv"><span>{_e(k)}</span>'
+        f'<span class="mono {cls}">{_e(v)}</span></div>'
+        for k, v, cls in rows)
+    tone = {"ok": "ok", "busy": "busy", "stalled": "dead", "down": "dead"}[h["state"]]
+    return (f'<div class="lbl">DAEMON</div>'
+            f'<div class="state"><i class="dot {tone}"></i>'
+            f'<b class="t-{tone}">{_e(h["label"])}</b></div>{kv}')
+
+
+def _render_counts(st):
+    cells = ""
+    for k in ("pending", "done", "dead", "waiting_human"):
+        n = st[k]
+        cls = ""
+        if k == "dead" and n:
+            cls = "t-dead"
+        elif k == "waiting_human" and n:
+            cls = "t-wait"
+        elif not n:
+            cls = "t-muted"
+        label = "waiting" if k == "waiting_human" else k
+        cells += (f'<div><b class="{cls}">{n}</b>'
+                  f'<span class="{cls}">{label}</span></div>')
+    return f'<div class="lbl">事件</div><div class="counts">{cells}</div>'
+
+
+def _render_loop(conn, loop):
+    last = conn.execute(
+        "SELECT exit_code FROM events WHERE loop_id=? ORDER BY id DESC LIMIT 1",
+        (loop["id"],)).fetchone()
+    if last is None:
+        tone = "idle"                       # 还没跑过
+    else:
+        tone = "ok" if last["exit_code"] == 0 else "dead"
+    trigger = ("cron " + loop["trigger_value"] if loop["trigger_type"] == "cron"
+               else "event:" + loop["trigger_value"])
+    gate = '<span class="gate">GATE</span>' if loop["gate"] else ""
+    return (f'<div class="loop"><i class="dot sm {tone}"></i><div class="b">'
+            f'<div class="r1"><div><span class="id">{_e(loop["id"])}</span>{gate}</div>'
+            f'<span class="ag">{_e(loop["agent"])}</span></div>'
+            f'<div class="tr">{_e(trigger)}</div></div></div>')
+
+
+def _render_topology(conn):
+    loops = core.list_loops(conn)
+    if not loops:
+        return ('<div class="lbl">WORKFLOW · LOOP</div>'
+                '<div class="empty">还没有 loop —— '
+                '<code>loopflow loop add ...</code></div>')
+
+    groups = {}                             # workflow_id(None=未分组) → [loop]
+    for l in loops:
+        groups.setdefault(l["workflow_id"], []).append(l)
+    names = {w["id"]: w["name"] for w in core.list_workflows(conn)}
+
+    out = '<div class="lbl">WORKFLOW · LOOP</div>'
+    for wf_id, ls in sorted(groups.items(), key=lambda kv: (kv[0] is None, kv[0])):
+        # Workflow 是分组不是运行实体(ADR-0003) —— 故此处只有名字,没有状态
+        if wf_id is None:
+            head = '<h3 class="t-muted">未分组</h3>'
+        else:
+            head = f'<h3>{_e(wf_id)}</h3>'
+            if names.get(wf_id):
+                head += f'<span class="n">{_e(names[wf_id])}</span>'
+        rows = "".join(_render_loop(conn, l) for l in ls)
+        out += (f'<div class="wf">{head}<span class="n">{len(ls)} loops</span>'
+                f'<div class="loops">{rows}</div></div>')
+    return out
+
+
+def _render_chain(conn, ev):
+    chain = core.event_chain(conn, ev["id"])
+    if len(chain) < 2:
+        return ('<div class="kv"><span>这一趟</span>'
+                '<span class="t-muted">只有本条 —— 没有上下游</span></div>')
+    chips = ' <span class="t-muted">→</span> '.join(
+        f'<span class="chip{" me" if r["id"] == ev["id"] else ""}">#{r["id"]}</span>'
+        for r in chain)
+    root = chain[0]["id"]
+    return (f'<div class="kv"><span>这一趟</span><span>{chips}</span></div>'
+            f'<div class="kv"><span>根事件</span>'
+            f'<span class="mono t-muted">#{root}</span></div>')
+
+
+def _render_events(conn):
+    evs = core.query_history(conn, limit=50)
+    if not evs:
+        return ('<div class="lbl">事件流</div>'
+                '<div class="empty">还没有事件 —— daemon 起来后 cron 到点会自动投递,'
+                '或 <code>loopflow emit &lt;type&gt;</code> 手动注入</div>')
+
+    rows = ""
+    for ev in evs:
+        st = ev["status"]
+        text, cls = _ST_TEXT.get(st, (st, ""))
+        if st == "dead":
+            text = f"dead · {ev['attempts']}/{core.MAX_ATTEMPTS} 次"
+        emit = (f'<div class="kv"><span>EMIT</span>'
+                f'<div class="emit">{_e(ev["output_summary"])}</div></div>'
+                if ev["output_summary"] else "")
+        rows += f"""<tr class="s-{_e(st)}">
+<td><i class="dot sm {_DOT.get(st, 'idle')}"></i></td>
+<td class="id">{ev['id']}</td>
+<td class="ty">{_e(ev['type'])}</td>
+<td class="pl">{_e(ev['payload']) or '—'}</td>
+<td class="st {cls}">{_e(text)}</td>
+<td class="exit">{ev['exit_code'] if ev['exit_code'] is not None else '—'}</td>
+<td class="t r">{_e(ev['created_at'][11:16])}</td>
+</tr>
+<tr><td colspan="7" style="padding:0"><details><summary style="padding:0 8px 8px 71px">
+展开 payload / EMIT / 因果链</summary><div class="detail">
+<div class="kv"><span>消费 loop</span><span class="mono">{_e(ev['loop_id']) or '—'}</span></div>
+<div class="kv"><span>payload</span><span class="mono t-muted">{_e(ev['payload']) or '（空）'}</span></div>
+{emit}{_render_chain(conn, ev)}
+</div></details></td></tr>"""
+
+    return f"""<div class="lbl">事件流</div>
+<table><thead><tr><th></th><th>#</th><th>事件类型</th><th>payload</th>
+<th>状态</th><th>exit</th><th class="r">时间</th></tr></thead>
+<tbody>{rows}</tbody></table>"""
+
+
+def render_page(conn, now=None, probe=None):
+    h = health(conn, now=now, probe=probe)
+    return f"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<title>loopflow</title><style>{CSS}</style></head><body>
+<header><div><h1>loopflow</h1> <span class="sub">{_e(core.db_path())}</span></div>
+<span class="sub">每 5 秒自动刷新（展开时暂停）</span></header>
+<div class="body">
+<div class="left">
+  <div>{_render_health(h)}</div>
+  <div>{_render_counts(core.status(conn))}</div>
+  <div>{_render_topology(conn)}</div>
+</div>
+<div class="right">{_render_events(conn)}</div>
+</div>
+<script>{JS}</script></body></html>"""
