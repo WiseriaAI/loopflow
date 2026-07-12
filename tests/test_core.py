@@ -100,6 +100,47 @@ def test_replay_resets_attempts_and_pending(db):
     assert ev["id"] == eid and ev["attempts"] == 0
 
 
+def test_connect_upgrades_legacy_db_without_causation_id(tmp_path):
+    """Task 1 之前建的老库(events 表无 causation_id 列)必须能被平滑升级。
+
+    core.connect() 是 cli/mcp/daemon/web 的唯一入口 —— 它一抛异常,
+    用户的 loopflow 就全线开不了机(不是页面降级,是每条命令都崩)。
+
+    conftest 的 db fixture 每次都建全新的库,天然看不到这个问题。
+    """
+    import sqlite3
+
+    p = str(tmp_path / "legacy.db")
+    old = sqlite3.connect(p)
+    old.executescript("""
+    CREATE TABLE events (
+      id INTEGER PRIMARY KEY, type TEXT NOT NULL, payload TEXT,
+      status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+      acked INTEGER NOT NULL DEFAULT 0, loop_id TEXT, created_at TEXT NOT NULL,
+      dedup_key TEXT UNIQUE, exit_code INTEGER, output_summary TEXT
+    );
+    INSERT INTO events (type, status, created_at)
+    VALUES ('历史事件', 'done', '2026-07-01T00:00:00');
+    """)
+    old.commit()
+    old.close()
+
+    conn = core.connect(p)          # 修复前:OperationalError: no such column
+    try:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(events)")]
+        assert "causation_id" in cols                    # 列补上了
+
+        idx = [r[1] for r in conn.execute("PRAGMA index_list(events)")]
+        assert "idx_events_causation" in idx             # 索引也建上了
+
+        rows = conn.execute("SELECT type, status FROM events").fetchall()
+        assert [tuple(r) for r in rows] == [("历史事件", "done")]   # 老数据没丢
+
+        core.connect(p).close()                          # 再连一次 —— 幂等
+    finally:
+        conn.close()
+
+
 def test_replay_clears_journal(db):
     eid = core.emit_event(db, "go")
     core.record_run(db, eid, "triage", 0, "EMIT ready x")   # 模拟已成功执行

@@ -42,7 +42,6 @@ CREATE TABLE IF NOT EXISTS events (
   causation_id   INTEGER
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE INDEX IF NOT EXISTS idx_events_causation ON events(causation_id);
 """
 
 
