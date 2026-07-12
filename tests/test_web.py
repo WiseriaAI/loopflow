@@ -171,3 +171,54 @@ def test_render_page_shows_the_db_it_actually_renders(db):
     page = web.render_page(db, probe=lambda: (None, False))
 
     assert real in page                          # 显示的就是正在渲染的这个库
+
+
+def test_render_chain_clips_long_chain(db):
+    """长链不能每行都铺完 —— 2 万节点的 runaway 链会让单次渲染吐 63MB、耗时 8.6s,
+    而且没人读得下 2000 个 chip。"""
+    core.register_loop(db, "l", "event:kick", "fake", "p")
+    prev = core.emit_event(db, "kick")
+    for i in range(200):                          # 201 节点的长链
+        prev = core.emit_event(db, f"e{i}", causation_id=prev)
+
+    page = web.render_page(db, probe=lambda: (None, False))
+
+    assert "省略" in page
+    # 不截断的话是 50 行 × 201 节点 ≈ 上万个 chip
+    assert page.count('class="chip') < 50 * web._CHAIN_MAX + 50
+
+
+def test_clip_chain_always_keeps_root_focus_and_tail(db):
+    """截断后,根事件 / 末端 / 本条自己必须还在 —— 用户得看得见自己在哪。"""
+    core.register_loop(db, "l", "event:kick", "fake", "p")
+    prev = core.emit_event(db, "kick")
+    ids = [prev]
+    for i in range(60):
+        prev = core.emit_event(db, f"e{i}", causation_id=prev)
+        ids.append(prev)
+
+    chain = core.event_chain(db, ids[30])
+    items, omitted = web._clip_chain(chain, ids[30])
+    shown = [r["id"] for r in items if r is not None]
+
+    assert omitted > 0
+    assert ids[0] in shown            # 根
+    assert ids[-1] in shown           # 末端
+    assert ids[30] in shown           # 本条
+    assert len(shown) <= web._CHAIN_MAX
+
+
+def test_clip_chain_leaves_short_chain_alone(db):
+    """短链不截断,一个都不少。"""
+    core.register_loop(db, "l", "event:kick", "fake", "p")
+    prev = core.emit_event(db, "kick")
+    ids = [prev]
+    for i in range(3):
+        prev = core.emit_event(db, f"e{i}", causation_id=prev)
+        ids.append(prev)
+
+    chain = core.event_chain(db, ids[0])
+    items, omitted = web._clip_chain(chain, ids[0])
+
+    assert omitted == 0
+    assert [r["id"] for r in items] == ids

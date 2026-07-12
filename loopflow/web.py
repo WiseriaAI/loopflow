@@ -165,6 +165,34 @@ _DOT = {"done": "ok", "dead": "dead", "waiting_human": "wait", "pending": "idle"
 _ST_TEXT = {"done": ("done", "t-ok"), "dead": ("dead", "t-dead"),
             "waiting_human": ("等待 ack", "t-wait"), "pending": ("pending", "t-muted")}
 
+_CHAIN_MAX = 20                              # 一行最多铺这么多 chip
+
+
+def _clip_chain(chain, focus_id):
+    """长链只铺首尾 + 本条附近。返回 (要渲染的项, 省略条数);None 项 = 省略号。
+
+    不截断的话每个可展开行都把整条链铺一遍 —— 一条 runaway loop(v0 无环检测,
+    见 CLAUDE.md)攒出的 2 万节点链会让单次渲染吐 63MB、耗时 8.6s,越过页面
+    自己 5s 的刷新预算。何况没人读得下 2000 个 chip:链太长时它早就不提供信息了。
+    """
+    if len(chain) <= _CHAIN_MAX:
+        return list(chain), 0
+
+    keep = {chain[i]["id"] for i in (0, 1, 2, -3, -2, -1)}
+    focus = next(i for i, r in enumerate(chain) if r["id"] == focus_id)
+    keep |= {chain[i]["id"] for i in range(max(0, focus - 2),
+                                           min(len(chain), focus + 3))}
+
+    out, gap = [], False
+    for r in chain:
+        if r["id"] in keep:
+            out.append(r)
+            gap = False
+        elif not gap:
+            out.append(None)                 # 省略号占位;连续省略只放一个
+            gap = True
+    return out, len(chain) - sum(1 for r in out if r is not None)
+
 
 def _render_health(h):
     rows = [("心跳", h["beat_ago"] or "无记录", "t-dead" if h["state"] in
@@ -268,13 +296,17 @@ def _render_chain(conn, ev, cache):
     if len(chain) < 2:
         return ('<div class="kv"><span>这一趟</span>'
                 '<span class="t-muted">只有本条 —— 没有上下游</span></div>')
+
+    items, omitted = _clip_chain(chain, ev["id"])
     chips = ' <span class="t-muted">→</span> '.join(
+        '<span class="t-muted">…</span>' if r is None else
         f'<span class="chip{" me" if r["id"] == ev["id"] else ""}">#{r["id"]}</span>'
-        for r in chain)
-    root = chain[0]["id"]
-    return (f'<div class="kv"><span>这一趟</span><span>{chips}</span></div>'
+        for r in items)
+    note = (f' <span class="t-muted">（共 {len(chain)} 条,省略 {omitted}）</span>'
+            if omitted else "")
+    return (f'<div class="kv"><span>这一趟</span><span>{chips}{note}</span></div>'
             f'<div class="kv"><span>根事件</span>'
-            f'<span class="mono t-muted">#{root}</span></div>')
+            f'<span class="mono t-muted">#{chain[0]["id"]}</span></div>')
 
 
 def _render_events(conn):
