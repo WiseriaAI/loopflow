@@ -1,6 +1,8 @@
 import sys
 from datetime import datetime
 
+import pytest
+
 from loopflow import core, daemon
 
 
@@ -194,3 +196,68 @@ def test_replay_rerun_suppresses_duplicate_downstream(db):
                      run=_fake_run([(0, "EMIT ready x")]))
     ready = [e for e in core.list_events(db) if e["type"] == "ready"]
     assert len(ready) == 1                     # dedup_key=ev{eid}:0 撞旧 → 下游仍一条
+
+
+def test_poll_once_writes_heartbeat(db):
+    from datetime import datetime
+    daemon.poll_once(db, {}, now=datetime(2026, 7, 13, 10, 0, 0))
+    assert core.get_meta(db, "last_poll_at") == "2026-07-13T10:00:00"
+
+
+def test_poll_once_sets_downstream_causation_id(db):
+    core.register_loop(db, "triage", "event:kick", "fake", "p")
+    root = core.emit_event(db, "kick")
+    daemon.poll_once(db, {"fake": "x {prompt}"},
+                     run=lambda *a: (0, "EMIT confirm-ready issue-482\n"))
+
+    child = [e for e in core.list_events(db) if e["type"] == "confirm-ready"][0]
+    assert child["causation_id"] == root
+    assert [r["id"] for r in core.event_chain(db, child["id"])] == [root, child["id"]]
+
+
+def test_poll_once_clears_running_after_agent(db):
+    core.register_loop(db, "triage", "event:kick", "fake", "p")
+    core.emit_event(db, "kick")
+
+    seen = {}
+
+    def spy_run(template, prompt, workdir, timeout):
+        # agent 执行期间,running 标记必须是立着的
+        seen["during"] = core.get_meta(db, "running_loop")
+        return 0, ""
+
+    daemon.poll_once(db, {"fake": "x {prompt}"}, run=spy_run)
+
+    assert seen["during"] == "triage"                     # 跑的时候立着
+    assert core.get_meta(db, "running_loop") is None      # 跑完清掉
+    assert core.get_meta(db, "running_since") is None
+
+
+def test_poll_once_clears_running_when_agent_raises(db):
+    core.register_loop(db, "triage", "event:kick", "fake", "p")
+    core.emit_event(db, "kick")
+
+    def boom(*a):
+        raise RuntimeError("agent 炸了")
+
+    with pytest.raises(RuntimeError):
+        daemon.poll_once(db, {"fake": "x {prompt}"}, run=boom)
+
+    # 崩了也得清 —— 否则看板永远显示「正在执行 triage」
+    assert core.get_meta(db, "running_loop") is None
+
+
+def test_journal_hit_replay_also_sets_causation_id(db):
+    """journal 命中(崩溃恢复)补发的下游,一样要带 causation_id。"""
+    core.register_loop(db, "triage", "event:kick", "fake", "p")
+    root = core.emit_event(db, "kick")
+    # 模拟:已 record_run 成功但没来得及 mark done 就崩了
+    core.record_run(db, root, "triage", 0, "EMIT confirm-ready issue-482")
+
+    calls = []
+    daemon.poll_once(db, {"fake": "x {prompt}"},
+                     run=lambda *a: calls.append(1) or (0, ""))
+
+    assert calls == []                                    # 不重跑 agent
+    child = [e for e in core.list_events(db) if e["type"] == "confirm-ready"][0]
+    assert child["causation_id"] == root
