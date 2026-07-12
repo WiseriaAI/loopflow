@@ -123,8 +123,17 @@
 - 单线程串行跑 agent:长任务(实现 issue 几十分钟)会堵后续 —— 真遇到再上进程池
 - 一事件配一 Loop(取首个订阅者),fan-out 用不同事件名
 - 自环 / 循环 Loop 无检测 —— 靠 README 告警约束
-- 不做 exactly-once / 分布式 / 鉴权 / Web UI
+- 不做 exactly-once / 分布式 / 鉴权 / 带写操作的 Web UI(`loopflow web` 看板本身只读,见下方 G 节)
 - MCP:未发 PyPI/marketplace(测试期手动注册);写工具 except 未扩到 `sqlite3.Error`(不可达);
 
   remove/ack/replay 对不存在 id 返回 ok(与 CLI 同)
+
+## G. Web 看板
+
+- [x] `loopflow web` 开得起来,浏览器能打开 `http://127.0.0.1:8787`
+- [x] **daemon 死活如实反映**:daemon 没起时显示「未运行」;`loopflow run` 起来后刷新显示「运行中」且心跳在走;Ctrl-C 停掉、等 15 秒后刷新变回「未运行」
+- [ ] **长跑 agent 不误报**:给某 loop 挂一个跑 ≥ 1 分钟的真 agent,执行期间页面显示「正在执行 <loop>」而**不是**「轮询停摆」
+- [x] **因果链可见**:跑通一条 A --EMIT--> B 的链,展开 A 能看到「这一趟 #A → #B」
+- [ ] 死信行标红、gate 行标黄,`loopflow replay <id>` 后刷新页面状态回到 pending
+- [ ] 展开某条事件明细时页面**不会**在 5 秒后自己刷掉
 

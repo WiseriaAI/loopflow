@@ -52,6 +52,20 @@ ProgramArguments 必须是**绝对路径**(launchd 用最小 PATH,`python3.11` �
 
 **⚠️ 保持 pipeline 无环**:F8 死信只兜住*失败*的 Loop。若某 agent 打印的 `EMIT` 触发了自己(或构成 A→B→A 环),daemon 会每轮(约 5s)拉起一次付费调用、永不停止——下游事件不带 dedup_key,v0 无环检测。务必让 Loop 只 EMIT *下游* 的事件类型,不要 EMIT 自身的触发类型。
 
+### Web 看板(看 daemon 死活 / loop / 事件流)
+
+    loopflow web              # 开 http://127.0.0.1:8787,自动开浏览器
+    loopflow web --no-open    # 不开浏览器
+
+只读看板 —— 左栏是 daemon 状态(心跳 + 进程 + launchd)、事件计数、workflow/loop 树;
+右栏是最近 50 条事件,点开任一条可看 payload、EMIT 输出、以及**这一趟流程的因果链**。
+只绑 `127.0.0.1`,页面每 5 秒自刷(展开明细时暂停)。
+
+放行 gate / 重入队死信 / 增删 loop 仍走 CLI —— 看板不写库。
+
+daemon 状态有四种:**运行中**(心跳新鲜)、**正在执行 <loop>**(长跑 agent 阻塞了轮询,
+不是故障)、**轮询停摆**(进程还在但循环卡死)、**未运行**(进程没了)。
+
 ### MCP server(让 Agent 管 Loop)
 
 交互态 Claude Code 可用原生工具管理 Loop,不必手敲 CLI。装 MCP extra 后注册:
