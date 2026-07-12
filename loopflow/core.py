@@ -244,25 +244,33 @@ def event_chain(conn, event_id):
 
     ADR-0003:「一趟流程」不设实体,由因果链的根事件标识。
     """
+    def row(eid):
+        return conn.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
+
+    if row(event_id) is None:
+        return []
+
+    # 上溯到根。seen 兜环;parent 悬空(指向不存在的行)则止步,本条即根。
     root, seen = event_id, {event_id}
     while True:
-        r = conn.execute("SELECT causation_id FROM events WHERE id=?",
-                         (root,)).fetchone()
-        if r is None or r["causation_id"] is None or r["causation_id"] in seen:
-            break                       # seen 兜环:pipeline 成环时不至于死循环
-        root = r["causation_id"]
-        seen.add(root)
+        parent = row(root)["causation_id"]
+        if parent is None or parent in seen or row(parent) is None:
+            break
+        root = parent
+        seen.add(parent)
 
-    chain, queue = [], [root]
+    # 从根下探。visited 兜环 —— 上溯和下探都得兜,
+    # 否则成环时 BFS 会永久死循环(看板每刷一次页每行都调这里,单线程 server 会被冻死)。
+    chain, queue, visited = [], [root], {root}
     while queue:
-        row = conn.execute("SELECT * FROM events WHERE id=?",
-                           (queue.pop(0),)).fetchone()
-        if row is None:
-            continue
-        chain.append(row)
-        queue += [c["id"] for c in conn.execute(
-            "SELECT id FROM events WHERE causation_id=? ORDER BY id",
-            (row["id"],)).fetchall()]
+        r = row(queue.pop(0))
+        chain.append(r)
+        for c in conn.execute(
+                "SELECT id FROM events WHERE causation_id=? ORDER BY id",
+                (r["id"],)).fetchall():
+            if c["id"] not in visited:
+                visited.add(c["id"])
+                queue.append(c["id"])
     return sorted(chain, key=lambda r: r["id"])
 
 

@@ -257,3 +257,27 @@ def test_event_chain_includes_fanout_siblings(db):
     x = core.emit_event(db, "a-ready", causation_id=root)
     y = core.emit_event(db, "b-ready", causation_id=root)     # 同一次 run EMIT 两条
     assert [r["id"] for r in core.event_chain(db, y)] == [root, x, y]
+
+
+def test_event_chain_survives_cycle(db):
+    """因果图成环时不能死循环 —— 看板每刷一次页每行都调 event_chain,
+    单线程 server 上一条坏数据会把整个页面永久冻死。"""
+    a = core.emit_event(db, "a")
+    b = core.emit_event(db, "b", causation_id=a)
+    c = core.emit_event(db, "c", causation_id=b)
+    db.execute("UPDATE events SET causation_id=? WHERE id=?", (c, a))   # a→c→b→a
+    db.commit()
+
+    chain = [r["id"] for r in core.event_chain(db, a)]      # 不挂死就是通过
+
+    assert chain == [a, b, c]                              # 每个节点恰好一次,不重复
+
+
+def test_event_chain_dangling_causation_returns_self(db):
+    """causation_id 指向不存在的行时,至少要把事件自己还回来,不能返回空。"""
+    a = core.emit_event(db, "a", causation_id=9999)
+    assert [r["id"] for r in core.event_chain(db, a)] == [a]
+
+
+def test_event_chain_unknown_event_returns_empty(db):
+    assert core.event_chain(db, 12345) == []
