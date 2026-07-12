@@ -10,6 +10,7 @@ import webbrowser
 from contextlib import closing
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse
 
 from loopflow import core
 
@@ -239,6 +240,8 @@ def _render_loop(conn, loop):
         (loop["id"],)).fetchone()
     if last is None:
         tone = "idle"                       # 还没跑过
+    elif last["exit_code"] is None:
+        tone = "idle"                       # replay 过/尚未执行 —— 不是失败
     else:
         tone = "ok" if last["exit_code"] == 0 else "dead"
     trigger = ("cron " + loop["trigger_value"] if loop["trigger_type"] == "cron"
@@ -299,10 +302,20 @@ def _render_chain(conn, ev, cache):
                 '<span class="t-muted">只有本条 —— 没有上下游</span></div>')
 
     items, omitted = _clip_chain(chain, ev["id"])
-    chips = ' <span class="t-muted">→</span> '.join(
-        '<span class="t-muted">…</span>' if r is None else
-        f'<span class="chip{" me" if r["id"] == ev["id"] else ""}">#{r["id"]}</span>'
-        for r in items)
+    parts = []
+    prev = None
+    for r in items:
+        if parts:
+            # 只有后一项确实是前一项的孩子才画 → ;fan-out 出的兄弟(同父不同子)
+            # 画成一条直线是在撒谎 —— 中性的 · 表示"同一趟,但不是承接关系"
+            causal = (r is not None and prev is not None
+                      and r["causation_id"] == prev["id"])
+            parts.append(' <span class="t-muted">→</span> ' if causal
+                         else ' <span class="t-muted">·</span> ')
+        parts.append('<span class="t-muted">…</span>' if r is None else
+                     f'<span class="chip{" me" if r["id"] == ev["id"] else ""}">#{r["id"]}</span>')
+        prev = r
+    chips = "".join(parts)
     note = (f' <span class="t-muted">（共 {len(chain)} 条,省略 {omitted}）</span>'
             if omitted else "")
     return (f'<div class="kv"><span>这一趟</span><span>{chips}{note}</span></div>'
@@ -376,7 +389,8 @@ def render_page(conn, now=None, probe=None):
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in ("/", "/index.html"):
+        path = urlparse(self.path).path   # 剥掉 query string —— "/?x=1" 也是首页
+        if path not in ("/", "/index.html"):
             self.send_error(404)
             return
         # 每次请求开一条新连接(sqlite3 连接不跨线程),用 closing 关掉。
@@ -396,7 +410,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(port=8787, open_browser=True):
     url = f"http://127.0.0.1:{port}"
-    httpd = HTTPServer(("127.0.0.1", port), Handler)   # 只绑本机 —— 故无需认证
+    try:
+        httpd = HTTPServer(("127.0.0.1", port), Handler)   # 只绑本机 —— 故无需认证
+    except OSError as e:
+        raise SystemExit(f"端口 {port} 起不来({e})—— 换一个:loopflow web --port {port + 1}")
     print(f"loopflow 看板: {url}   （Ctrl-C 停）")
     if open_browser:
         webbrowser.open(url)

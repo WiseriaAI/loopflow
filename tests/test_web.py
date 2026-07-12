@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta
 
+import pytest
+
 from loopflow import core, web
 
 
@@ -234,3 +236,81 @@ def test_clip_chain_leaves_short_chain_alone(db):
 
     assert omitted == 0
     assert [r["id"] for r in items] == ids
+
+
+def test_replayed_loop_dot_is_not_red(db):
+    """replay 清掉 exit_code(=NULL),那不是失败 —— 圆点不该是红的。"""
+    core.register_loop(db, "triage", "event:kick", "fake", "p")
+    eid = core.emit_event(db, "kick")
+    core.record_run(db, eid, "triage", 1, "")        # 先失败一次
+    core.mark(db, eid, "dead")
+    core.replay(db, eid)                              # 重入队 → exit_code=NULL
+
+    row_html = web._render_loop(db, core.get_loop(db, "triage"))
+
+    assert "dead" not in row_html
+    assert "idle" in row_html
+
+
+def test_render_chain_fanout_siblings_not_joined_by_arrow(db):
+    """fan-out:#2、#3 是 #1 的兄弟(同父),不是父子 —— 箭头不能把它们画成一条直线。"""
+    core.register_loop(db, "l", "event:kick", "fake", "p")
+    e1 = core.emit_event(db, "kick")
+    e2 = core.emit_event(db, "a", causation_id=e1)
+    e3 = core.emit_event(db, "b", causation_id=e1)
+    e4 = core.emit_event(db, "c", causation_id=e2)
+
+    root_ev = [r for r in core.list_events(db) if r["id"] == e1][0]
+    chain_html = web._render_chain(db, root_ev, {})
+
+    i1 = chain_html.index(f'>#{e1}<')
+    i2 = chain_html.index(f'>#{e2}<')
+    i3 = chain_html.index(f'>#{e3}<')
+    i4 = chain_html.index(f'>#{e4}<')
+
+    # e1 → e2 是真正的因果边(e2.causation_id == e1)
+    assert '→' in chain_html[i1:i2]
+    # e2、e3 是兄弟(都 causation_id == e1),中间不能是 →
+    assert '→' not in chain_html[i2:i3]
+    assert '·' in chain_html[i2:i3]
+    # e3、e4 顺序相邻但不是父子(e4.causation_id == e2,不是 e3),不能是 →
+    assert '→' not in chain_html[i3:i4]
+    assert '·' in chain_html[i3:i4]
+
+
+def test_serve_exits_cleanly_when_port_in_use():
+    """跑第二次 `loopflow web` 是最可能的用户误操作 —— 不能吐裸 traceback。"""
+    import socket
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.listen(1)
+    try:
+        with pytest.raises(SystemExit) as exc:
+            web.serve(port=port, open_browser=False)
+        assert "端口" in str(exc.value)
+    finally:
+        s.close()
+
+
+def test_http_server_serves_page_with_query_string(db, monkeypatch, tmp_path):
+    """`/?x=1`(浏览器刷新/缓存破除时常见)不能被精确匹配漏掉 —— 应当等价于 `/`。"""
+    import threading
+    import urllib.request
+    from http.server import HTTPServer
+
+    monkeypatch.setenv("LOOPFLOW_HOME", str(tmp_path))
+    core.connect(str(tmp_path / "loopflow.db")).close()
+
+    httpd = HTTPServer(("127.0.0.1", 0), web.Handler)
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        r = urllib.request.urlopen(f"http://127.0.0.1:{port}/?x=1", timeout=5)
+        assert r.status == 200
+        assert "loopflow" in r.read().decode()
+    finally:
+        httpd.shutdown()
+        t.join(timeout=5)
