@@ -281,3 +281,16 @@ def test_event_chain_dangling_causation_returns_self(db):
 
 def test_event_chain_unknown_event_returns_empty(db):
     assert core.event_chain(db, 12345) == []
+
+
+def test_causation_id_is_indexed(db):
+    """event_chain 下探时每个节点都 SELECT ... WHERE causation_id=? ——
+    没索引就是全表扫。一条 2 万节点的 runaway 链(v0 无环检测,见 CLAUDE.md)
+    下,全表扫让看板渲染耗时 8.9 秒,超过它自己 5 秒的刷新间隔。"""
+    plan = db.execute(
+        "EXPLAIN QUERY PLAN SELECT id FROM events WHERE causation_id=?", (1,)
+    ).fetchall()
+    detail = " ".join(str(r["detail"]) for r in plan)
+
+    assert "idx_events_causation" in detail, f"没走索引: {detail}"
+    assert "SCAN events" not in detail, f"在全表扫: {detail}"

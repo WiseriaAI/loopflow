@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS events (
   causation_id   INTEGER
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE INDEX IF NOT EXISTS idx_events_causation ON events(causation_id);
 """
 
 
@@ -54,6 +55,11 @@ def init_schema(conn):
     # 存量库补列(新库已在 SCHEMA 里建好,这里会抛 duplicate column name,吞掉即幂等)
     try:
         conn.execute("ALTER TABLE events ADD COLUMN causation_id INTEGER")
+    except sqlite3.OperationalError:
+        pass
+    # 补索引(必须在 ALTER TABLE 之后,否则存量库上 causation_id 还不存在会失败)
+    try:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_causation ON events(causation_id)")
     except sqlite3.OperationalError:
         pass
     conn.commit()
