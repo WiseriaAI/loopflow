@@ -67,11 +67,12 @@ def poll_once(conn, agents, now=None, run=exec_agent):
             core.mark(conn, ev["id"], "dead")
             continue
         prompt = core.render_prompt(loop["prompt"], ev["type"], ev["payload"])
-        core.set_running(conn, loop["id"])
+        core.set_running(conn, loop["id"], now=now)
         try:
             code, out = run(template, prompt, loop["workdir"], loop["timeout"])
         finally:
             core.set_running(conn, None)   # agent 抛异常也要清,否则看板永远「正在执行」
+            core.beat(conn)      # agent 可能跑了几十分钟,顶部那次心跳早陈旧了
         core.record_run(conn, ev["id"], loop["id"], code, core.grep_emit(out))
         if code == 0:
             for i, (etype, payload) in enumerate(core.parse_emits(out)):  # F5 事件流转
@@ -85,6 +86,9 @@ def poll_once(conn, agents, now=None, run=exec_agent):
 
 def run(conn, agents, poll_interval=None, sleep=time.sleep, once=False):
     poll_interval = poll_interval or core.POLL_INTERVAL
+    core.set_running(conn, None)   # 新进程 = 没有 agent 在跑;清掉上次崩溃遗留的标记
+    core.set_meta(conn, "poll_interval", str(poll_interval))  # 看板据此算陈旧阈值,
+                                                              # 否则各进程各读各的 env 会误报停摆
     while True:
         poll_once(conn, agents)
         if once:

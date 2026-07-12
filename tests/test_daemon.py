@@ -261,3 +261,42 @@ def test_journal_hit_replay_also_sets_causation_id(db):
     assert calls == []                                    # 不重跑 agent
     child = [e for e in core.list_events(db) if e["type"] == "confirm-ready"][0]
     assert child["causation_id"] == root
+
+
+def test_run_clears_stale_running_marker_from_crashed_process(db):
+    """daemon 被 SIGKILL 时 running 标记留在库里,没人清。新进程起来必须清掉 ——
+    否则看板永远显示「正在执行 xxx」,而且 stalled 态永远触发不了(busy 排在它前面)。"""
+    core.set_running(db, "triage")
+    assert core.get_meta(db, "running_loop") == "triage"
+
+    daemon.run(db, {}, once=True, sleep=lambda s: None)
+
+    assert core.get_meta(db, "running_loop") is None
+
+
+def test_poll_once_beats_again_after_long_agent(db):
+    """agent 跑完要补一次心跳 —— 顶部那次早陈旧了,否则看板会闪一次假的「轮询停摆」。"""
+    core.register_loop(db, "triage", "event:kick", "fake", "p")
+    core.emit_event(db, "kick")
+
+    seen = {}
+
+    def slow_agent(*a):
+        seen["beat_at_start"] = core.get_meta(db, "last_poll_at")
+        return 0, ""
+
+    # 顶部心跳用一个很旧的 now 写入,模拟「这一轮开始得很早」
+    daemon.poll_once(db, {"fake": "x {prompt}"},
+                     now=datetime(2020, 1, 1, 0, 0, 0), run=slow_agent)
+
+    assert seen["beat_at_start"] == "2020-01-01T00:00:00"      # 顶部那次是旧的
+    after = core.get_meta(db, "last_poll_at")
+    assert after != "2020-01-01T00:00:00"                       # 跑完补了新的
+    assert after > "2025-01-01"                                 # 是真实时刻
+
+
+def test_run_writes_poll_interval_to_meta(db):
+    """daemon 把自己的实际轮询间隔写进 meta —— 看板据此算陈旧阈值,
+    否则各进程各读各的 env 会误报停摆(见 test_web.py 对应用例)。"""
+    daemon.run(db, {}, poll_interval=45, once=True, sleep=lambda s: None)
+    assert core.get_meta(db, "poll_interval") == "45"

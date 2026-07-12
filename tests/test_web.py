@@ -51,6 +51,18 @@ def test_health_down_beats_stale_running_marker(db):
     assert h["state"] == "down"
 
 
+def test_health_uses_daemon_reported_poll_interval(db):
+    """看板必须用 daemon 自报的轮询间隔算陈旧阈值 —— 各进程各读各的 env
+    会让「daemon 设了 60s、看板用默认 5s」永久误报停摆。"""
+    now = datetime(2026, 7, 13, 10, 0, 0)
+    core.set_meta(db, "poll_interval", "60")          # daemon 自报 60s
+    core.beat(db, now=now - timedelta(seconds=100))   # 100s 前 —— 按默认 5s 早该判停摆了
+
+    h = web.health(db, now=now, probe=_probe())
+
+    assert h["state"] == "ok"      # 60×3=180s 阈值内,仍然健康
+
+
 def test_probe_process_parses_pgrep_output(monkeypatch):
     import subprocess
 

@@ -56,9 +56,10 @@ def health(conn, now=None, probe=None):
     since = core.get_meta(conn, "running_since")
     pid, launchd = probe()
 
+    interval = int(core.get_meta(conn, "poll_interval") or core.POLL_INTERVAL)
     fresh = bool(beat) and (
         (now - datetime.fromisoformat(beat)).total_seconds()
-        < core.POLL_INTERVAL * STALE_FACTOR)
+        < interval * STALE_FACTOR)
 
     # 顺序不可换:daemon 跑 agent 时崩掉会把 running 标记留在库里,
     # 只看 running 会误报 busy —— 所以「没进程且心跳陈旧」必须先判。
