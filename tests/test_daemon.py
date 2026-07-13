@@ -110,6 +110,32 @@ def test_run_once_calls_poll(db, monkeypatch):
     assert calls == [{"claude": "x"}]
 
 
+def test_exec_agent_returns_127_when_binary_missing():
+    """agent 二进制找不到 → 127,不能让异常穿透把 daemon 打死。"""
+    code, out = daemon.exec_agent("/nonexistent/bin/nope {prompt}", "hi", None, None)
+    assert code == 127
+    assert "exec 失败" in out
+
+
+def test_missing_agent_binary_goes_to_dead_letter_not_crash(db):
+    """起不动 agent 是一次失败的 run(重试→死信),不是 daemon 的死。
+
+    真实事故:agents.toml 里写了裸名 'claude',launchd 最小 PATH 找不到 →
+    FileNotFoundError 穿透 → daemon 崩 → KeepAlive 重拉 → 2 分钟崩 20 次,
+    事件永远 pending/attempts=0,死信兜底够不着。
+    """
+    core.register_loop(db, "l", "event:kick", "ghost", "p")
+    eid = core.emit_event(db, "kick")
+    agents = {"ghost": "/nonexistent/bin/nope {prompt}"}
+
+    for _ in range(core.MAX_ATTEMPTS + 1):
+        daemon.poll_once(db, agents)          # 不该抛异常
+
+    ev = [e for e in core.list_events(db) if e["id"] == eid][0]
+    assert ev["status"] == "dead"             # 进了死信,不是永远 pending
+    assert ev["exit_code"] == 127
+
+
 def test_run_sleeps_between_polls(db, monkeypatch):
     n = {"i": 0}
     slept = []
