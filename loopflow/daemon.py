@@ -30,8 +30,10 @@ def _match_loop(conn, ev):
 
 def poll_once(conn, agents, now=None, run=exec_agent):
     now = now or datetime.now()
+    core.beat(conn, now)          # 心跳:看板据此判断轮询循环还在不在转
 
     # 1) cron 到点 → 投递 __cron__ 事件(dedup_key 保证每分钟至多一条)
+    #    cron 事件是根事件(causation_id 留空)——它是一趟流程的起点
     for loop in core.list_loops(conn):
         if loop["trigger_type"] == "cron" and core.cron_due(loop["trigger_value"], now):
             core.emit_event(conn, f"__cron__{loop['id']}",
@@ -44,7 +46,8 @@ def poll_once(conn, agents, now=None, run=exec_agent):
         if ev["exit_code"] == 0 and ev["loop_id"]:
             for i, (etype, payload) in enumerate(core.parse_emits(ev["output_summary"])):
                 core.emit_event(conn, etype, payload=payload,
-                                dedup_key=f"ev{ev['id']}:{i}")
+                                dedup_key=f"ev{ev['id']}:{i}",
+                                causation_id=ev["id"])
             core.mark(conn, ev["id"], "done")
             continue
         loop = _match_loop(conn, ev)
@@ -64,12 +67,20 @@ def poll_once(conn, agents, now=None, run=exec_agent):
             core.mark(conn, ev["id"], "dead")
             continue
         prompt = core.render_prompt(loop["prompt"], ev["type"], ev["payload"])
-        code, out = run(template, prompt, loop["workdir"], loop["timeout"])
+        # 不传 now:now 是这一轮开始的时刻,但 poll_once 串行排空 pending,
+        # 一轮可能跨几小时 —— running_since 要的是这个 agent 真正开跑的时刻。
+        core.set_running(conn, loop["id"])
+        try:
+            code, out = run(template, prompt, loop["workdir"], loop["timeout"])
+        finally:
+            core.set_running(conn, None)   # agent 抛异常也要清,否则看板永远「正在执行」
+            core.beat(conn)      # agent 可能跑了几十分钟,顶部那次心跳早陈旧了
         core.record_run(conn, ev["id"], loop["id"], code, core.grep_emit(out))
         if code == 0:
             for i, (etype, payload) in enumerate(core.parse_emits(out)):  # F5 事件流转
                 core.emit_event(conn, etype, payload=payload,
-                                dedup_key=f"ev{ev['id']}:{i}")
+                                dedup_key=f"ev{ev['id']}:{i}",
+                                causation_id=ev["id"])
             core.mark(conn, ev["id"], "done")
         else:
             core.bump_attempts(conn, ev["id"])              # 下轮重试直到 MAX
@@ -77,6 +88,9 @@ def poll_once(conn, agents, now=None, run=exec_agent):
 
 def run(conn, agents, poll_interval=None, sleep=time.sleep, once=False):
     poll_interval = poll_interval or core.POLL_INTERVAL
+    core.set_running(conn, None)   # 新进程 = 没有 agent 在跑;清掉上次崩溃遗留的标记
+    core.set_meta(conn, "poll_interval", str(poll_interval))  # 看板据此算陈旧阈值,
+                                                              # 否则各进程各读各的 env 会误报停摆
     while True:
         poll_once(conn, agents)
         if once:

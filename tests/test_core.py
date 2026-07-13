@@ -100,6 +100,47 @@ def test_replay_resets_attempts_and_pending(db):
     assert ev["id"] == eid and ev["attempts"] == 0
 
 
+def test_connect_upgrades_legacy_db_without_causation_id(tmp_path):
+    """Task 1 之前建的老库(events 表无 causation_id 列)必须能被平滑升级。
+
+    core.connect() 是 cli/mcp/daemon/web 的唯一入口 —— 它一抛异常,
+    用户的 loopflow 就全线开不了机(不是页面降级,是每条命令都崩)。
+
+    conftest 的 db fixture 每次都建全新的库,天然看不到这个问题。
+    """
+    import sqlite3
+
+    p = str(tmp_path / "legacy.db")
+    old = sqlite3.connect(p)
+    old.executescript("""
+    CREATE TABLE events (
+      id INTEGER PRIMARY KEY, type TEXT NOT NULL, payload TEXT,
+      status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+      acked INTEGER NOT NULL DEFAULT 0, loop_id TEXT, created_at TEXT NOT NULL,
+      dedup_key TEXT UNIQUE, exit_code INTEGER, output_summary TEXT
+    );
+    INSERT INTO events (type, status, created_at)
+    VALUES ('历史事件', 'done', '2026-07-01T00:00:00');
+    """)
+    old.commit()
+    old.close()
+
+    conn = core.connect(p)          # 修复前:OperationalError: no such column
+    try:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(events)")]
+        assert "causation_id" in cols                    # 列补上了
+
+        idx = [r[1] for r in conn.execute("PRAGMA index_list(events)")]
+        assert "idx_events_causation" in idx             # 索引也建上了
+
+        rows = conn.execute("SELECT type, status FROM events").fetchall()
+        assert [tuple(r) for r in rows] == [("历史事件", "done")]   # 老数据没丢
+
+        core.connect(p).close()                          # 再连一次 —— 幂等
+    finally:
+        conn.close()
+
+
 def test_replay_clears_journal(db):
     eid = core.emit_event(db, "go")
     core.record_run(db, eid, "triage", 0, "EMIT ready x")   # 模拟已成功执行
@@ -204,3 +245,120 @@ def test_agents_config_roundtrip(tmp_path):
     agents = core.load_agents(p)
     assert agents["claude"] == "claude -p {prompt}"
     assert agents["codex"] == "codex exec {prompt}"
+
+
+def test_meta_kv_set_get_delete(db):
+    assert core.get_meta(db, "nope") is None
+    core.set_meta(db, "k", "v1")
+    assert core.get_meta(db, "k") == "v1"
+    core.set_meta(db, "k", "v2")          # upsert 覆盖
+    assert core.get_meta(db, "k") == "v2"
+    core.set_meta(db, "k", None)          # None = 删除
+    assert core.get_meta(db, "k") is None
+
+
+def test_beat_and_set_running(db):
+    from datetime import datetime
+    core.beat(db, now=datetime(2026, 7, 13, 10, 0, 0))
+    assert core.get_meta(db, "last_poll_at") == "2026-07-13T10:00:00"
+
+    core.set_running(db, "triage", now=datetime(2026, 7, 13, 10, 0, 5))
+    assert core.get_meta(db, "running_loop") == "triage"
+    assert core.get_meta(db, "running_since") == "2026-07-13T10:00:05"
+
+    core.set_running(db, None)            # 清空两个键
+    assert core.get_meta(db, "running_loop") is None
+    assert core.get_meta(db, "running_since") is None
+
+
+def test_emit_event_records_causation_id(db):
+    root = core.emit_event(db, "kick")
+    child = core.emit_event(db, "downstream", payload="p", causation_id=root)
+    rows = {r["id"]: r for r in core.list_events(db)}
+    assert rows[root]["causation_id"] is None      # 根事件
+    assert rows[child]["causation_id"] == root
+
+
+def test_event_chain_walks_root_to_leaves(db):
+    a = core.emit_event(db, "__cron__triage")                 # 根
+    b = core.emit_event(db, "confirm-ready", causation_id=a)
+    c = core.emit_event(db, "impl-ready", causation_id=b)
+    other = core.emit_event(db, "unrelated")                  # 另一趟,不该混进来
+
+    # 从链条中间任一节点问,都得到同一条完整的链
+    for probe in (a, b, c):
+        chain = [r["id"] for r in core.event_chain(db, probe)]
+        assert chain == [a, b, c], f"从 #{probe} 问链,得到 {chain}"
+
+    assert [r["id"] for r in core.event_chain(db, other)] == [other]
+
+
+def test_event_chain_includes_fanout_siblings(db):
+    root = core.emit_event(db, "__cron__triage")
+    x = core.emit_event(db, "a-ready", causation_id=root)
+    y = core.emit_event(db, "b-ready", causation_id=root)     # 同一次 run EMIT 两条
+    assert [r["id"] for r in core.event_chain(db, y)] == [root, x, y]
+
+
+def test_event_chain_survives_cycle(db):
+    """因果图成环时不能死循环 —— 看板每刷一次页每行都调 event_chain,
+    单线程 server 上一条坏数据会把整个页面永久冻死。
+
+    用 signal.alarm 兜底:如果将来有人把 visited 兜环去掉,这条测试要
+    FAIL/ERROR,不能永久挂住把整个回归门禁(./scripts/regression.sh)拖死。
+    本机没有 timeout(1),pytest-timeout 违反"不新增依赖" —— signal.alarm
+    是零依赖的标准库方案。
+    """
+    import signal
+
+    def _boom(signum, frame):
+        raise TimeoutError("event_chain 死循环了 —— 环检测被破坏")
+
+    a = core.emit_event(db, "a")
+    b = core.emit_event(db, "b", causation_id=a)
+    c = core.emit_event(db, "c", causation_id=b)
+    db.execute("UPDATE events SET causation_id=? WHERE id=?", (c, a))   # a→c→b→a
+    db.commit()
+
+    old = signal.signal(signal.SIGALRM, _boom)
+    signal.alarm(5)                     # 兜住死循环:挂死会拖垮整个回归门禁
+    try:
+        chain = [r["id"] for r in core.event_chain(db, a)]
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+    assert chain == [a, b, c]                              # 每个节点恰好一次,不重复
+
+
+def test_event_chain_dangling_causation_returns_self(db):
+    """causation_id 指向不存在的行时,至少要把事件自己还回来,不能返回空。"""
+    a = core.emit_event(db, "a", causation_id=9999)
+    assert [r["id"] for r in core.event_chain(db, a)] == [a]
+
+
+def test_event_chain_unknown_event_returns_empty(db):
+    assert core.event_chain(db, 12345) == []
+
+
+def test_causation_id_is_indexed(db):
+    """event_chain 下探时每个节点都 SELECT ... WHERE causation_id=? ——
+    没索引就是全表扫。一条 2 万节点的 runaway 链(v0 无环检测,见 CLAUDE.md)
+    下,全表扫让看板渲染耗时 8.9 秒,超过它自己 5 秒的刷新间隔。"""
+    plan = db.execute(
+        "EXPLAIN QUERY PLAN SELECT id FROM events WHERE causation_id=?", (1,)
+    ).fetchall()
+    detail = " ".join(str(r["detail"]) for r in plan)
+
+    assert "idx_events_causation" in detail, f"没走索引: {detail}"
+    assert "SCAN events" not in detail, f"在全表扫: {detail}"
+
+
+def test_event_chain_only_selects_needed_columns(db):
+    """event_chain 只有一个调用方(web.py `_chain_cached`),所有消费者
+    (web + 全部测试)只读 r["id"] 和 r["causation_id"] —— SELECT * 物化整个
+    连通分量,内存随链长线性(6 万节点 153MB),没必要带上其它列。"""
+    a = core.emit_event(db, "a", payload="不该被 event_chain 拉出来的大字段")
+    row = core.event_chain(db, a)[0]
+
+    assert set(row.keys()) == {"id", "causation_id"}

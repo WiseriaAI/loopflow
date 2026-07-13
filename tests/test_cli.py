@@ -109,3 +109,26 @@ def test_setup_non_darwin_prints_hint(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "systemd" in out
     assert not (tmp_path / "com.loopflow.daemon.plist").exists()   # 非 darwin 不写 plist
+
+
+def test_cli_web_wires_to_serve(monkeypatch):
+    from loopflow import cli, web
+
+    seen = {}
+    monkeypatch.setattr(web, "serve",
+                        lambda **kw: seen.update(kw))
+
+    cli.main(["web", "--port", "9999", "--no-open"])
+
+    assert seen == {"port": 9999, "open_browser": False}
+
+
+def test_cli_web_defaults(monkeypatch):
+    from loopflow import cli, web
+
+    seen = {}
+    monkeypatch.setattr(web, "serve", lambda **kw: seen.update(kw))
+
+    cli.main(["web"])
+
+    assert seen == {"port": 8787, "open_browser": True}
