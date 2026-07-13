@@ -96,6 +96,7 @@ def run(conn, agents, poll_interval=None, sleep=time.sleep, once=False):
     core.set_running(conn, None)   # 新进程 = 没有 agent 在跑;清掉上次崩溃遗留的标记
     core.set_meta(conn, "poll_interval", str(poll_interval))  # 看板据此算陈旧阈值,
                                                               # 否则各进程各读各的 env 会误报停摆
+    core.note_boot(conn)
     while True:
         poll_once(conn, agents)
         if once:

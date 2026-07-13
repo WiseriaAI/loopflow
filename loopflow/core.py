@@ -178,6 +178,17 @@ def set_running(conn, loop_id, now=None):
                  (now or datetime.now()).isoformat(timespec="seconds"))
 
 
+def note_boot(conn, now=None):
+    """记录本次进程启动时刻,并把上一次的挪到 prev_started_at。
+
+    看板据此识别崩溃重启循环:心跳区分不了「健康轮询」和「每 2 秒崩一次
+    又被 launchd KeepAlive 拉起来」—— 新进程一启动就写心跳,心跳永远新鲜。
+    """
+    now = now or datetime.now()
+    set_meta(conn, "prev_started_at", get_meta(conn, "started_at"))
+    set_meta(conn, "started_at", now.isoformat(timespec="seconds"))
+
+
 def emit_event(conn, type, payload=None, dedup_key=None, causation_id=None):
     try:
         cur = conn.execute(

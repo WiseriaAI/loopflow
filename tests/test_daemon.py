@@ -136,6 +136,11 @@ def test_missing_agent_binary_goes_to_dead_letter_not_crash(db):
     assert ev["exit_code"] == 127
 
 
+def test_run_notes_boot_time(db):
+    daemon.run(db, {}, once=True, sleep=lambda s: None)
+    assert core.get_meta(db, "started_at") is not None
+
+
 def test_run_sleeps_between_polls(db, monkeypatch):
     n = {"i": 0}
     slept = []

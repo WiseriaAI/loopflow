@@ -58,14 +58,30 @@ def health(conn, now=None, probe=None):
     pid, launchd = probe()
 
     interval = int(core.get_meta(conn, "poll_interval") or core.POLL_INTERVAL)
+    stale_after = interval * STALE_FACTOR
     fresh = bool(beat) and (
         (now - datetime.fromisoformat(beat)).total_seconds()
-        < interval * STALE_FACTOR)
+        < stale_after)
+
+    started = core.get_meta(conn, "started_at")
+    prev = core.get_meta(conn, "prev_started_at")
+
+    uptime = ((now - datetime.fromisoformat(started)).total_seconds()
+              if started else None)
+    # ponytail: 启发式 —— 上个进程活不过一个轮询周期 = 它是崩的;当前进程也还年轻 = 循环还在继续。
+    # 当前进程熬过 stale_after 后告警自动消失(那就不是循环了,是一次正常重启)。
+    prev_life = ((datetime.fromisoformat(started) - datetime.fromisoformat(prev)).total_seconds()
+                 if started and prev else None)
+    crashloop = (prev_life is not None and prev_life < stale_after
+                 and uptime is not None and uptime < stale_after)
 
     # 顺序不可换:daemon 跑 agent 时崩掉会把 running 标记留在库里,
     # 只看 running 会误报 busy —— 所以「没进程且心跳陈旧」必须先判。
+    # crashloop 必须排在 busy/ok 之前 —— 崩溃循环里心跳是新鲜的,不然会被 ok 吃掉。
     if not fresh and not pid:
         state, label = "down", "未运行"
+    elif crashloop:
+        state, label = "crashloop", "崩溃重启中"
     elif running:
         state, label = "busy", f"正在执行 {running}"
     elif fresh:
@@ -76,7 +92,8 @@ def health(conn, now=None, probe=None):
     return {"state": state, "label": label,
             "beat": beat, "beat_ago": _ago(beat, now),
             "pid": pid, "launchd": launchd,
-            "running": running, "running_ago": _ago(since, now)}
+            "running": running, "running_ago": _ago(since, now),
+            "uptime": _ago(started, now)}
 
 
 CSS = """
@@ -198,9 +215,11 @@ def _clip_chain(chain, focus_id):
 
 def _render_health(h):
     rows = [("心跳", h["beat_ago"] or "无记录", "t-dead" if h["state"] in
-             ("stalled", "down") else ""),
-            ("进程", f"PID {h['pid']}" if h["pid"] else "未找到",
-             "" if h["pid"] else "t-dead")]
+             ("stalled", "down") else "")]
+    if h["uptime"]:
+        rows.append(("启动", h["uptime"], "t-dead" if h["state"] == "crashloop" else ""))
+    rows.append(("进程", f"PID {h['pid']}" if h["pid"] else "未找到",
+                 "" if h["pid"] else "t-dead"))
     if h["launchd"] is not None:
         rows.append(("launchd", "已加载" if h["launchd"] else "未加载",
                      "" if h["launchd"] else "t-dead"))
@@ -211,10 +230,15 @@ def _render_health(h):
         f'<div class="kv"><span>{_e(k)}</span>'
         f'<span class="mono {cls}">{_e(v)}</span></div>'
         for k, v, cls in rows)
-    tone = {"ok": "ok", "busy": "busy", "stalled": "dead", "down": "dead"}[h["state"]]
+    tone = {"ok": "ok", "busy": "busy", "stalled": "dead", "down": "dead",
+            "crashloop": "dead"}[h["state"]]
+    hint = ('<div style="color:var(--muted);font-size:12px;margin-top:4px">'
+            '看 daemon.err.log —— agent 起不动 / 配置错了都会导致这个'
+            '（$LOOPFLOW_HOME/daemon.err.log）</div>'
+            if h["state"] == "crashloop" else "")
     return (f'<div class="lbl">DAEMON</div>'
             f'<div class="state"><i class="dot {tone}"></i>'
-            f'<b class="t-{tone}">{_e(h["label"])}</b></div>{kv}')
+            f'<b class="t-{tone}">{_e(h["label"])}</b></div>{kv}{hint}')
 
 
 def _render_counts(st):
