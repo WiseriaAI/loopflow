@@ -362,8 +362,11 @@ def write_agents_config(path, agents):
 
 def detect_agents():
     found = {}
-    if shutil.which("claude"):
-        found["claude"] = "claude -p --dangerously-skip-permissions {prompt}"
-    if shutil.which("codex"):
-        found["codex"] = "codex exec {prompt}"
+    # 绝对路径:launchd 用最小 PATH(/usr/bin:/bin:/usr/sbin:/sbin),
+    # 裸名 'claude' 在 ~/.local/bin 里找不到 → FileNotFoundError → daemon 崩。
+    # plist 的 ProgramArguments 早就吃过这个亏,agent 命令模板同理。
+    if p := shutil.which("claude"):
+        found["claude"] = f"{p} -p --dangerously-skip-permissions {{prompt}}"
+    if p := shutil.which("codex"):
+        found["codex"] = f"{p} exec {{prompt}}"
     return found

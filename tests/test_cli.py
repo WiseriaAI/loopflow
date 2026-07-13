@@ -68,7 +68,8 @@ def test_setup_writes_agents_config(monkeypatch, tmp_path):
     cli.main(["setup"])
     agents = core.load_agents(str(tmp_path / "agents.toml"))
     assert "claude" in agents and "codex" not in agents
-    assert agents["claude"].startswith("claude -p")
+    # 绝对路径,不是裸命令名 —— launchd 最小 PATH 找不到裸名(见 core.detect_agents)
+    assert agents["claude"].startswith("/bin/claude -p")
 
 
 def test_cli_run_wires_daemon(monkeypatch, tmp_path):
