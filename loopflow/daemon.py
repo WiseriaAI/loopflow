@@ -15,6 +15,11 @@ def exec_agent(template, prompt, workdir, timeout):
         return p.returncode, p.stdout
     except subprocess.TimeoutExpired as e:
         return 124, (e.stdout or "")
+    except OSError as e:
+        # 起不动 agent(二进制找不到 / 没执行权限 / workdir 不存在)→ 127(shell 惯例)。
+        # 必须在这里兜住:异常穿透会把 daemon 打死,launchd KeepAlive 无限重拉 →
+        # 崩溃循环,而事件的 attempts 从没 bump 过,连死信都进不去。
+        return 127, f"exec 失败: {e}"
 
 
 def _match_loop(conn, ev):
@@ -91,6 +96,7 @@ def run(conn, agents, poll_interval=None, sleep=time.sleep, once=False):
     core.set_running(conn, None)   # 新进程 = 没有 agent 在跑;清掉上次崩溃遗留的标记
     core.set_meta(conn, "poll_interval", str(poll_interval))  # 看板据此算陈旧阈值,
                                                               # 否则各进程各读各的 env 会误报停摆
+    core.note_boot(conn)
     while True:
         poll_once(conn, agents)
         if once:

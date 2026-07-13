@@ -362,3 +362,18 @@ def test_event_chain_only_selects_needed_columns(db):
     row = core.event_chain(db, a)[0]
 
     assert set(row.keys()) == {"id", "causation_id"}
+
+
+def test_detect_agents_writes_absolute_paths(monkeypatch):
+    """launchd 用最小 PATH —— agents.toml 里必须是绝对路径,裸名会 FileNotFoundError。"""
+    monkeypatch.setattr(core.shutil, "which",
+                        lambda name: f"/Users/x/.local/bin/{name}")
+    agents = core.detect_agents()
+    assert agents["claude"].startswith("/Users/x/.local/bin/claude ")
+    assert agents["codex"].startswith("/Users/x/.local/bin/codex ")
+    assert "{prompt}" in agents["claude"]      # 占位符还在
+
+
+def test_detect_agents_skips_missing(monkeypatch):
+    monkeypatch.setattr(core.shutil, "which", lambda name: None)
+    assert core.detect_agents() == {}

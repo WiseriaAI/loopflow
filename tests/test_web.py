@@ -65,6 +65,47 @@ def test_health_uses_daemon_reported_poll_interval(db):
     assert h["state"] == "ok"      # 60×3=180s 阈值内,仍然健康
 
 
+def test_health_detects_crash_restart_loop(db):
+    """daemon 每几秒崩一次被 KeepAlive 拉起时,心跳永远新鲜 —— 看板不能说「运行中」。
+
+    真实事故:agents.toml 裸命令名 + launchd 最小 PATH → 2 分钟崩 20 次,
+    看板全程显示「运行中」。看板存在的理由就是别让这种事发生。
+    """
+    now = datetime(2026, 7, 13, 10, 0, 0)
+    core.set_meta(db, "prev_started_at", (now - timedelta(seconds=6)).isoformat(timespec="seconds"))
+    core.set_meta(db, "started_at", (now - timedelta(seconds=2)).isoformat(timespec="seconds"))
+    core.beat(db, now=now - timedelta(seconds=1))      # 心跳很新鲜 —— 陷阱就在这
+
+    h = web.health(db, now=now, probe=_probe())
+
+    assert h["state"] == "crashloop"
+    assert h["label"] == "崩溃重启中"
+
+
+def test_health_ok_after_one_clean_restart(db):
+    """一次正常重启不是崩溃循环 —— 进程熬过一个轮询周期后告警必须消失。"""
+    now = datetime(2026, 7, 13, 10, 0, 0)
+    core.set_meta(db, "prev_started_at", (now - timedelta(hours=5)).isoformat(timespec="seconds"))
+    core.set_meta(db, "started_at", (now - timedelta(minutes=10)).isoformat(timespec="seconds"))
+    core.beat(db, now=now - timedelta(seconds=2))
+
+    h = web.health(db, now=now, probe=_probe())
+
+    assert h["state"] == "ok"
+
+
+def test_health_ok_when_current_process_survived(db):
+    """上个进程是崩的,但当前这个已经活过一个轮询周期 —— 循环结束了,不该再报警。"""
+    now = datetime(2026, 7, 13, 10, 0, 0)
+    core.set_meta(db, "prev_started_at", (now - timedelta(seconds=65)).isoformat(timespec="seconds"))
+    core.set_meta(db, "started_at", (now - timedelta(seconds=60)).isoformat(timespec="seconds"))
+    core.beat(db, now=now - timedelta(seconds=1))
+
+    h = web.health(db, now=now, probe=_probe())
+
+    assert h["state"] == "ok"       # uptime 60s > stale_after(15s) → 循环已结束
+
+
 def test_probe_process_parses_pgrep_output(monkeypatch):
     import subprocess
 
